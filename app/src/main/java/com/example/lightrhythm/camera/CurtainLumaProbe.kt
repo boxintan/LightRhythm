@@ -5,12 +5,17 @@ import com.example.lightrhythm.detection.RealtimeBandingDetector
 import com.example.lightrhythm.detection.RealtimeMoireMonitor
 import com.example.lightrhythm.detection.RealtimeMoireResult
 import com.example.lightrhythm.detection.RealtimeMoireStatus
+import com.example.lightrhythm.detection.RealtimeRollingLuma
 import com.example.lightrhythm.model.FrameRegion
 import com.example.lightrhythm.model.LumaFrame
 import com.example.lightrhythm.model.RealtimeDetectionResult
 import com.example.lightrhythm.model.RealtimeDetectionStatus
 import com.example.lightrhythm.model.ArgbColorPixels
 import com.example.lightrhythm.model.RealtimeColorStatus
+import com.example.lightrhythm.model.RealtimeDetectionConfig
+import com.example.lightrhythm.model.FrameStripeAxis
+import com.example.lightrhythm.model.RollingLumaEvidence
+import com.example.lightrhythm.model.RollingLumaStatus
 import java.nio.ByteBuffer
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -18,12 +23,14 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-internal data class CurtainFrameDetections(val banding: RealtimeDetectionResult?, val moire: RealtimeMoireResult)
+internal data class CurtainFrameDetections(val banding: RealtimeDetectionResult?, val moire: RealtimeMoireResult,
+    val rollingLuma: RollingLumaEvidence)
 
 /** Only called serially on the camera analyzer thread, before repair/rendering. */
 internal class CurtainLumaProbe {
-    private val detector = RealtimeBandingDetector()
+    private val detector = RealtimeBandingDetector(RealtimeDetectionConfig(enableRollingLuma = false))
     private val moireMonitor = RealtimeMoireMonitor()
+    private val rollingMonitor = RealtimeRollingLuma(FrameStripeAxis.ROWS)
     private var pixels = IntArray(0)
     private var luminance = ByteBuffer.allocate(0)
 
@@ -39,10 +46,11 @@ internal class CurtainLumaProbe {
      */
     fun inspect(bitmap: Bitmap, timestampNs: Long, cameraStreamId: Long, selectionStreamId: Long,
         sensorRegion: CurtainRegion?, neutralSource: Boolean): CurtainFrameDetections {
-        val raw = bitmapFrame(bitmap, timestampNs, cameraStreamId, neutralSource, needsLuma = sensorRegion != null)
+        val raw = bitmapFrame(bitmap, timestampNs, cameraStreamId, neutralSource, needsLuma = true)
         val moire = moireMonitor.analyze(raw)
+        val rolling = rollingMonitor.analyze(raw)
         val banding = sensorRegion?.let { analyze(raw.copy(streamId = selectionStreamId), raw.region, it) }
-        return CurtainFrameDetections(banding, moire)
+        return CurtainFrameDetections(banding, moire, rolling)
     }
 
     private fun bitmapFrame(bitmap: Bitmap, timestampNs: Long, streamId: Long,
@@ -98,16 +106,25 @@ internal fun CurtainRegion.inscribedLumaRegion(crop: FrameRegion): FrameRegion? 
         it.left >= crop.left && it.top >= crop.top && it.right <= crop.right && it.bottom <= crop.bottom }
 }
 
-internal fun RealtimeDetectionResult?.curtainStatus(): String = when (this?.luminanceStatus) {
-    RealtimeDetectionStatus.TEMPORAL_CANDIDATE -> {
-        val period = measurement?.periodPixels?.roundToInt()
-        if (period == null) "疑似移动明暗条纹" else "疑似移动明暗条纹，周期约 " + period + " 像素"
+internal fun RealtimeDetectionResult?.curtainStatus(rolling: RollingLumaEvidence? = null): String {
+    if (rolling?.isSuspected == true) return "疑似滚动明暗横纹"
+    return when (this?.luminanceStatus) {
+        RealtimeDetectionStatus.TEMPORAL_CANDIDATE -> {
+            val period = measurement?.periodPixels?.roundToInt()
+            if (period == null) "疑似移动明暗条纹" else "疑似移动明暗条纹，周期约 " + period + " 像素"
+        }
+        RealtimeDetectionStatus.SPATIAL_CANDIDATE -> "有周期起伏，正在确认是否移动"
+        RealtimeDetectionStatus.UNSTABLE_SCENE -> "场景变化，正在重新检测"
+        RealtimeDetectionStatus.STALE_FRAME -> "等待新帧"
+        else -> when (rolling?.status) {
+            RollingLumaStatus.WARMING_UP -> "正在积累滚动横纹证据"
+            RollingLumaStatus.SPATIAL_CANDIDATE -> "发现跨帧明暗变化，正在确认滚动"
+            RollingLumaStatus.CONTENT_UNRESOLVED -> "画面内容或运动证据不足，尚未确认滚动横纹"
+            RollingLumaStatus.STALE_FRAME -> "等待新帧"
+            RollingLumaStatus.NO_EVIDENCE -> if (this == null) "原图暂无明确滚动横纹" else "暂无明确明暗条纹"
+            else -> if (this == null) "当前区域证据不足" else "暂无明确明暗条纹"
+        }
     }
-    RealtimeDetectionStatus.SPATIAL_CANDIDATE -> "有周期起伏，正在确认是否移动"
-    RealtimeDetectionStatus.UNSTABLE_SCENE -> "场景变化，正在重新检测"
-    RealtimeDetectionStatus.STALE_FRAME -> "等待新帧"
-    RealtimeDetectionStatus.INSUFFICIENT_DATA, null -> "当前区域证据不足"
-    else -> "暂无明确明暗条纹"
 }
 
 internal fun RealtimeDetectionResult?.curtainColorStatus(): String = when (this?.color?.status) {

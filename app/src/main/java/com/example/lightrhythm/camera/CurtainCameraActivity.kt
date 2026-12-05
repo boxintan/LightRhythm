@@ -192,7 +192,12 @@ class CurtainCameraActivity : ComponentActivity() {
         })
         preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default, correction))
         val message = if (analysis.correction != null && correction == null) "当前帧校正超时，显示原画面" else analysis.message
-        val luma = evidence.curtainStatus()
+        val rolling = frame.rollingEvidence?.takeIf {
+            val observed = it.timestampNs
+            it.streamId == frame.sessionId && observed != null &&
+                frame.timestampNanos - observed in 0..150_000_000L
+        }
+        val luma = evidence.curtainStatus(rolling)
         val color = evidence.curtainColorStatus()
         val moire = frame.moireEvidence?.takeIf {
             it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos

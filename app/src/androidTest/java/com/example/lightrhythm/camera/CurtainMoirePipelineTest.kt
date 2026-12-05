@@ -68,7 +68,7 @@ class CurtainMoirePipelineTest {
             assertEquals(RealtimeMoireStatus.NO_CLEAR_MOIRE, lastStatus)
             assertTrue(scans.isNotEmpty() && skipped.isNotEmpty())
             val sorted = scans.sorted()
-            val summary = "Android emulator, raw 640x480 Bitmap adapter + moire only; " +
+            val summary = "Android emulator, raw 640x480 Bitmap adapter + moire + rolling-luma; " +
                 "scanCalls=${scans.size}, scanMedianMs=${sorted[sorted.size / 2]}, " +
                 "scanP95Ms=${sorted[(sorted.size * .95).toInt().coerceAtMost(sorted.lastIndex)]}, " +
                 "skippedMedianMs=${skipped.sorted()[skipped.size / 2]}"

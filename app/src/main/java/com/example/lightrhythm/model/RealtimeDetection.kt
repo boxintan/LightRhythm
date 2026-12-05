@@ -74,6 +74,8 @@ data class RealtimeDetectionConfig(
     val maxSceneDifference: Double = .10,
     val maxRelativeExposureChange: Double = .20,
     val minColorHistoryFrames: Int = 3,
+    /** Camera integrations may run one full-preview rolling monitor alongside selected-ROI analysis. */
+    val enableRollingLuma: Boolean = true,
 ) {
     init {
         require(samplesPerRegion in 8..256 && maxAxisLength in 64..8192)
@@ -101,6 +103,8 @@ enum class RealtimeDetectionStatus {
     /** Color variation measured, but neutral-source confirmation or repeated evidence is missing. */
     SPATIAL_COLOR_PATTERN,
     SUSPECTED_BROAD_COLOR_BAND,
+    /** Wide luminance modulation moving independently of registered scene content. */
+    SUSPECTED_ROLLING_LUMA,
 }
 
 enum class RealtimeColorStatus {
@@ -127,6 +131,32 @@ data class RealtimeColorResult(
     val neutralBackgroundConfirmed: Boolean = false,
 ) {
     val isSuspected: Boolean get() = status == RealtimeColorStatus.SUSPECTED_BROAD_COLOR_BAND
+}
+
+enum class RollingLumaStatus { INSUFFICIENT_DATA, WARMING_UP, NO_EVIDENCE, CONTENT_UNRESOLVED,
+    SPATIAL_CANDIDATE, SUSPECTED_ROLLING_LUMA, STALE_FRAME }
+
+/** Difference between registered frames, not an estimate of current correction gains.
+ * observations are sampled at bounded cadence; timestampNs belongs to the last actual scan.
+ * It takes several independent strips and sustained phase travel to promote a candidate.
+ */
+data class RollingLumaEvidence(
+    val status: RollingLumaStatus = RollingLumaStatus.WARMING_UP,
+    val timestampNs: Long? = null,
+    val didScan: Boolean = false,
+    val cyclesPerRegion: Double? = null,
+    val differentialAmplitudeRelative: Double = 0.0,
+    val explainedFraction: Double = 0.0,
+    val supportingStrips: Int = 0,
+    val textureCorrelation: Double = 0.0,
+    val contentShiftBins: Double = 0.0,
+    val historyScans: Int = 0,
+    val phaseTravelCycles: Double = 0.0,
+    val streamId: Long? = null,
+    val region: FrameRegion? = null,
+    val axis: FrameStripeAxis? = null,
+) {
+    val isSuspected: Boolean get() = status == RollingLumaStatus.SUSPECTED_ROLLING_LUMA
 }
 
 enum class TemporalStripeStatus { NO_TRACK, WARMING_UP, STATIONARY_OR_UNRESOLVED, PHASE_VARIATION }
@@ -177,6 +207,7 @@ data class RealtimeDetectionResult(
     val color: RealtimeColorResult = RealtimeColorResult(),
     /** Original luminance decision remains available when the overall status reports color. */
     val luminanceStatus: RealtimeDetectionStatus = status,
+    val rollingLuma: RollingLumaEvidence = RollingLumaEvidence(),
 ) {
-    val isSuspected: Boolean get() = status == RealtimeDetectionStatus.TEMPORAL_CANDIDATE || color.isSuspected
+    val isSuspected: Boolean get() = status == RealtimeDetectionStatus.TEMPORAL_CANDIDATE || color.isSuspected || rollingLuma.isSuspected
 }

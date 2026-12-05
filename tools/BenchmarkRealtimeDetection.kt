@@ -17,8 +17,8 @@ fun main(args: Array<String>) {
     require(output.isDirectory)
     val summary = mutableListOf("scenario,width,height,measuredFrames,medianMs,p95Ms,maxMs,firstInstanceCallMs,suspectedFrames,fullSearches")
     val timings = mutableListOf("scenario,width,height,index,status,searchMode,elapsedMs")
-    for ((width, height) in listOf(1280 to 720, 1920 to 1080)) {
-        for (scenario in listOf("moving-bands", "stationary-texture", "clean-gradient", "broad-color", "untrusted-colored-content")) {
+    for ((width, height) in listOf(640 to 360, 1280 to 720, 1920 to 1080)) {
+        for (scenario in listOf("moving-bands", "rolling-luma", "stationary-texture", "clean-gradient", "broad-color", "untrusted-colored-content")) {
             val buffer = ByteBuffer.allocate(width * height)
             val rgb = if (scenario in listOf("broad-color", "untrusted-colored-content")) ByteBuffer.allocate(width * height * 3) else null
             val detector = RealtimeBandingDetector()
@@ -32,7 +32,15 @@ fun main(args: Array<String>) {
                     val stripe = if (scenario == "clean-gradient") 0.0 else 14 * cos(2 * PI * y / 24 + phase)
                     val colorValue = 42 * cos(PI * y / (height - 1))
                     for (x in 0 until width) {
-                        val value = if (rgb == null) 100 + 18.0 * y / height + 12.0 * x / width + stripe else 170.0
+                        val value = when {
+                            scenario == "rolling-luma" -> {
+                                val glyph = x > width * .62 && ((x * 42 / width + y * 31 / height) % 11 < 4)
+                                (if (glyph) 70.0 else 185.0 + 3.0 * x / width) +
+                                    4 * cos(6 * PI * y / height + i * .20)
+                            }
+                            rgb == null -> 100 + 18.0 * y / height + 12.0 * x / width + stripe
+                            else -> 170.0
+                        }
                         buffer.put(y * width + x, value.roundToInt().coerceIn(0, 255).toByte())
                         if (rgb != null) {
                             val at = (y * width + x) * 3

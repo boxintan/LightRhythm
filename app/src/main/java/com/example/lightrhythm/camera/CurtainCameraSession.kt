@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.example.lightrhythm.detection.RealtimeMoireResult
 import com.example.lightrhythm.model.RealtimeDetectionResult
+import com.example.lightrhythm.model.RollingLumaEvidence
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -34,6 +35,7 @@ internal data class CameraFrame(
     val lumaEvidence: RealtimeDetectionResult? = null,
     val selection: CurtainFrameSelection? = null,
     val moireEvidence: RealtimeMoireResult? = null,
+    val rollingEvidence: RollingLumaEvidence? = null,
 )
 
 internal data class CurtainFrameRequest(val revision: Long, val manualRegion: CurtainRegion?, val editing: Boolean = false,
@@ -113,7 +115,7 @@ internal class CurtainCameraSession(
             val evidence = lumaProbe.inspect(bitmap, timestamp, request, selection.streamId,
                 selection.sensorRegion, settings.neutralSource)
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry,
-                evidence.banding, selection, evidence.moire)
+                evidence.banding, selection, evidence.moire, evidence.rollingLuma)
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")
