@@ -1,6 +1,7 @@
 package com.example.lightrhythm
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -26,6 +27,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import com.example.lightrhythm.camera.CurtainCameraActivity
 
 @Composable
 internal fun PhotoImportRoute(model: PhotoViewModel, modifier: Modifier = Modifier) {
@@ -44,6 +46,8 @@ internal fun PhotoImportRoute(model: PhotoViewModel, modifier: Modifier = Modifi
         detecting = model.detecting, detection = model.detection, detectionError = model.detectionError,
         showOriginal = model.showOriginal, onShowOriginalChange = model::showOriginal,
         onDetectPhoto = model::detectAgain,
+        neutralBackground = model.neutralBackground,
+        onNeutralBackgroundChange = model::changeNeutralBackground,
         onSelectPhoto = {
             try {
                 picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
@@ -58,7 +62,8 @@ internal fun PhotoImportRoute(model: PhotoViewModel, modifier: Modifier = Modifi
                 permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             } else model.save()
         },
-        onProcessPhoto = model::process
+        onProcessPhoto = model::process,
+        onOpenCamera = { context.startActivity(Intent(context, CurtainCameraActivity::class.java)) }
     )
 }
 
@@ -76,14 +81,22 @@ internal fun PhotoImportScreen(
     detection: TimedDetectionResult? = null,
     detectionError: String? = null,
     onDetectPhoto: () -> Unit = {},
+    neutralBackground: Boolean = false,
+    onNeutralBackgroundChange: (Boolean) -> Unit = {},
     showOriginal: Boolean = false,
-    onShowOriginalChange: (Boolean) -> Unit = {}
+    onShowOriginalChange: (Boolean) -> Unit = {},
+    onOpenCamera: (() -> Unit)? = null,
 ) {
     val busy = loading || detecting || processing || saving
     val controls: @Composable (Modifier) -> Unit = { area ->
         Column(area.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("光律 LightRhythm", style = MaterialTheme.typography.headlineSmall)
             Button(onClick = onSelectPhoto, enabled = !busy) { Text("选择照片") }
+            onOpenCamera?.let { open -> Button(onClick = open, enabled = !busy) { Text("实时拍摄") } }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Checkbox(checked = neutralBackground, onCheckedChange = onNeutralBackgroundChange, enabled = !busy)
+                Text("原画面应为白色或灰色（检测宽幅色带）")
+            }
             Button(onClick = onDetectPhoto, enabled = bitmap != null && !busy) {
                 Text(if (detection == null) "检测横纹" else "重新检测")
             }

@@ -12,6 +12,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,6 +44,33 @@ class PhotoRotationTest {
             SystemClock.sleep(if (scrollControls) 250 else 80)
         } while (SystemClock.uptimeMillis() < end)
         throw AssertionError("Expected a visible node on the photo screen")
+    }
+
+    @Test fun recreationKeepsNeutralBackgroundDetectionAndTheDecodedPreview() {
+        val file = File.createTempFile("neutral-recreation", ".png", context.cacheDir)
+        val fixture = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        fixture.eraseColor(android.graphics.Color.GRAY)
+        try {
+            file.outputStream().use { assertTrue(fixture.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { ViewModelProvider(it)[PhotoViewModel::class.java].select(Uri.fromFile(file)) }
+                awaitNode(scrollControls = true) { it.text?.toString() == "检测完成，原图未修改。" }
+                lateinit var original: Bitmap
+                scenario.onActivity {
+                    val model = ViewModelProvider(it)[PhotoViewModel::class.java]
+                    original = model.bitmap!!
+                    model.changeNeutralBackground(true)
+                }
+                scenario.recreate()
+                awaitNode(scrollControls = true) { it.text?.toString() == "检测完成，原图未修改。" }
+                scenario.onActivity {
+                    val model = ViewModelProvider(it)[PhotoViewModel::class.java]
+                    assertTrue(model.neutralBackground)
+                    assertSame(original, model.bitmap)
+                    assertEquals("row-region-broad-v10", model.detection!!.result.algorithmVersion)
+                }
+            }
+        } finally { fixture.recycle(); file.delete() }
     }
 
     @Test fun rotatingKeepsPreviewAndFeedbackReachable() {
