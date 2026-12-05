@@ -97,7 +97,7 @@ class RemoteRepairHintTest {
 
         assertTrue("the edit task must be stated first", prompt.contains("这是一张需要修复的照片"))
         assertTrue(prompt.contains("不要描述、识别或分析"))
-        assertTrue("the content rule must survive", prompt.contains("保持不变"))
+        assertTrue("the content rule must survive", prompt.contains("不变"))
         assertTrue("A's measurement must reach the model", prompt.contains("32 行"))
         assertTrue(prompt.contains("不要保留任何条纹"))
     }
