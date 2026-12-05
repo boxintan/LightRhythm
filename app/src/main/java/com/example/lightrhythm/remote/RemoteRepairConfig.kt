@@ -25,11 +25,19 @@ internal data class RemoteRepairConfig(
     val editsUrl: String
         get() = baseUrl.trimEnd('/') + "/images/edits"
 
+    /**
+     * The instruction sent to the model: the fixed no-content-change rule plus what A measured.
+     * Keeping both in one place makes the evidence visible in unit tests.
+     */
+    fun promptFor(hint: RemoteRepairHint, strengthHint: String): String =
+        "${prompt.trimEnd()} The detector measured ${hint.promptDescription}. " +
+            "Remove exactly that banding and nothing else. Strength: $strengthHint."
+
     companion object {
         const val DEFAULT_PROMPT =
             "Remove horizontal flicker banding and colour banding caused by a camera photographing " +
                 "a screen or LED light. Keep every detail of the scene unchanged: text, faces, edges " +
-                "and framing must stay identical. Only correct the banding."
+                "and framing must stay identical."
 
         fun fromBuildConfig(): RemoteRepairConfig = RemoteRepairConfig(
             baseUrl = BuildConfig.REMOTE_REPAIR_BASE_URL,

@@ -9,8 +9,10 @@ package com.example.lightrhythm.remote
 internal fun interface RemoteRepairClient {
     /**
      * @param image JPEG bytes of the preview to repair.
+     * @param hint A's detection conclusion, so the algorithm aims at the measured banding
+     *   instead of guessing.
      * @param strength 0..1, forwarded as a hint; providers may ignore it.
      * @return repaired image bytes, ready to decode.
      */
-    suspend fun repair(image: ByteArray, strength: Float): ByteArray
+    suspend fun repair(image: ByteArray, hint: RemoteRepairHint, strength: Float): ByteArray
 }
