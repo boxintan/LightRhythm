@@ -1,6 +1,6 @@
-# 实时明暗条纹检测：A 的接口与首版边界
+# 实时明暗条纹与宽幅色带检测：A 的接口
 
-本模块由 A 提供检测能力：输入当前帧的亮度平面，结合已经收到的历史特征，输出当前帧的空间周期和时间变化证据。它不修改像素，不计算校正增益，不控制修复强度，不接入相机页面、拍照保存或云端服务。首版为纯 Kotlin 工程基线，没有训练好的 AI 模型。
+本模块由 A 提供检测能力：输入当前帧的亮度平面及可选颜色数据，输出明暗周期、时间变化证据和独立的宽幅颜色证据。它不修改像素，不计算校正增益，不控制修复强度。当前是纯 Kotlin 工程基线，没有训练好的 AI 模型。v2 的颜色输入及真实样本结果见 [实时宽幅颜色检测](realtime-color-v2.md)。
 
 开发分支为 `feature/realtime-detection`，基于 A 的 `feature/detection-refinement`（`1bb7cc1`）。实现复用该基线中的去趋势和周期搜索函数；接入较旧分支时应合入完整功能分支及其依赖，不要只复制新增文件。
 
@@ -9,6 +9,7 @@
 - `model/RealtimeDetection.kt`：输入、配置、测量和状态。
 - `detection/RealtimeBandingDetector.kt`：有状态连续帧检测器；每个相机流单独创建实例，在同一串行工作线程调用。
 - `detection/RealtimeFrameProfiles.kt`：直接读取 Y 平面；不转 Bitmap，不复制或保留整帧。
+- `detection/RealtimeColorBanding.kt`：按需采样颜色、双方向宽幅分析及独立的颜色历史。
 
 `analyze(LumaFrame)` 是同步方法。返回前调用方必须保证输入缓冲区有效且不被修改；返回后模块只保留固定数量的标量历史和一个粗略场景特征，不再访问输入。模块不改变 ByteBuffer 的 position/limit，也不修改其内容；返回的波形数组是独立快照。
 
@@ -18,9 +19,11 @@ CameraX 的调用方可以这样适配（示意代码，本分支不新增 Camer
 // detector 在 analyzer 外创建，不能每帧重新创建。
 val detector = RealtimeBandingDetector()
 
-// analyzer 的串行工作线程中；仅接受已确认的 YUV Y 平面。
+// analyzer 的串行工作线程中；矩阵/范围须来自当前流的已知设置。
 try {
     val y = imageProxy.planes[0]
+    val u = imageProxy.planes[1]
+    val v = imageProxy.planes[2]
     val detection = detector.analyze(
         LumaFrame(
             timestampNs = imageProxy.imageInfo.timestamp,
@@ -31,6 +34,12 @@ try {
             pixelStride = y.pixelStride,
             region = screenRegionInInputPlane,
             streamId = cameraGeometryGeneration,
+            color = Yuv420ColorPlanes(
+                ColorPlane(u.buffer.duplicate(), u.rowStride, u.pixelStride),
+                ColorPlane(v.buffer.duplicate(), v.rowStride, v.pixelStride),
+                matrixForThisStream, rangeForThisStream,
+            ),
+            assumeNeutralBackground = neutralSourceConfirmed,
         )
     )
     publishDetection(detection)
@@ -48,7 +57,8 @@ try {
 - `buffer.position()` 对应传入宽高的像素 `(0,0)`；支持 rowStride、pixelStride、只读/直接缓冲区和末行省略 padding。不要把已推进到 crop 起点的 buffer 与整图宽高混用。
 - `periodPixels` 为输入像素单位，首版搜索整数周期；`phaseRadians` 以 ROI 起点为零点，模型为 `A*cos(2*pi*i/period+phase)`。周期选取的离散化会影响相位精度。
 - `periodicLumaComponent` 长度等于 ROI 的检测轴长度，是去均值的拟合周期成分；正值为疑似亮带。它是编码亮度 0..255 上的诊断测量，**不是线性光亮度、RGB 调制或修复增益**。
-- `spatialScore` 是启发式指标，不是概率。`isSuspected` 仅表示有一致空间周期和近期相位变化，不表示已经确认 LED 成因、可安全修复或已通过模型校准。
+- `spatialScore` 是启发式指标，不是概率。`isSuspected` 表示明暗时间候选或已满足条件的宽幅颜色候选，不表示已经确认 LED 成因或可安全修复。`luminanceStatus` 保留独立明暗结论，`color` 保留颜色状态。
+- 只传 Y 时，`color.status=NO_COLOR_DATA`，不能解释为颜色正常。RGB 字节平面、`Bitmap.getPixels` 的 `ArgbColorPixels` 和显式矩阵/范围的 YUV420 都可接入；输入必须对应同一帧、同一坐标。
 - 每个结果携带原帧时间戳、streamId、尺寸、区域和轴。接入方必须让修复/显示对应正确帧，不能用旧结果替代当前帧估计。
 
 ## 实际处理
@@ -61,7 +71,7 @@ try {
 6. 至少积累 4 个连续有效候选，并有至少 0.08 周期的近期相位行程和两次有效相位变化（单次至少为行程门限除以窗口内间隔数），才输出 `TEMPORAL_CANDIDATE`。单次跳变不升级；停止变化后证据随历史窗口过期。首次建立证据存在预热等待，并非打开相机立即可信。
 7. 使用去除拟合周期后的四区 × 16 轴向分箱特征检查粗略内容变化；全局均值突变另作曝光变化检查。明显变化时清空跟踪，当前帧不输出可沿用的测量。
 
-上述阈值均可配置，属于待真实视频检验的工程参数，不是从现有照片训练出来的阈值。默认周期 4..128 像素且至少 4 个周期，ROI 轴长 64..2160、跨轴宽至少 32；超出数据条件返回 `INSUFFICIENT_DATA`，不要将它当成正常阴性。
+上述为明暗分支的工程参数，不是从现有照片训练出来的阈值。明暗默认周期 4..128 像素且至少 4 个周期，ROI 轴长 64..2160、跨轴宽至少 32。颜色分支独立沿两方向抽取 32 个分箱，不要求周期或相位移动；详细条件见 v2 文档。超出数据条件不可当成正常阴性。
 
 ## 接入方如何处理状态
 
@@ -73,6 +83,8 @@ try {
 | `UNSTABLE_SCENE` | 明显内容/曝光变化，当前帧测量无效，重新预热 |
 | `LOW_AMPLITUDE` / `NO_CLEAR_PERIODICITY` / `INCONSISTENT_REGIONS` | 本次没有满足约束的候选，不持有旧增益或旧位置 |
 | `INSUFFICIENT_DATA` / `STALE_FRAME` | 输入不适用或过期，不是没有干扰的证据 |
+| `SPATIAL_COLOR_PATTERN` | 测得宽幅颜色变化，尚在建立历史或未确认白灰原画面 |
+| `SUSPECTED_BROAD_COLOR_BAND` | 白灰原画面前提下，颜色空间支持与连续帧证据达标 |
 
 `reset()`、相机几何/streamId/尺寸/区域变化、超过 250 ms 的帧间隔会重新建立跟踪。自动曝光/白平衡、缩放、旋转约定或镜头切换等元数据变化，接入方已知时应主动换 streamId 或 reset；不能指望粗略场景检测发现所有变化。
 
@@ -82,12 +94,12 @@ A 提供此检测器、检测输出含义、合成连续帧回归及检测时间
 
 ## 已知局限及真实验证要求
 
-- 首版只检测明暗周期，尚未提供实时颜色条带、摩尔纹、自动屏幕定位、光流或神经网络推理。
+- 当前支持明暗周期和宽幅色带；没有提供实时摩尔纹、自动屏幕定位、光流或神经网络推理。宽幅颜色分支不输出颜色周期或修复增益。
 - 正弦基线对窄脉冲、多种周期叠加、非周期宽带和长周期可能漏检。编码 Y 上的幅度不能直接用于 RGB 物理校正。
 - 静止周期不会仅凭持续存在就升级为时间候选；同样也会漏掉时间窗口中近同步、位置不变的真实干扰。
 - 运动的真实周期纹理、字幕滚动或显示内容变化仍可能模拟相位变化。分区均值和粗略内容特征无法证明场景未变，也不能替代真实运动估计。
 - 相位每帧只能观察到模 2π 的变化，快速移动/丢帧有时间混叠；目前没有估计真实灯光频率或传感器逐行曝光时间。
-- 当前没有用户真实视频。合成测试、静态照片重复播放和桌面计时均不构成相机泛化准确率、真机延迟或 30 fps 证明。
+- 目前只有一段用户真实开发视频，没有独立真实验证集。桌面回放不构成真机延迟或 30 fps 证明；未确认原始内容颜色时不能把色差直接认定为干扰。
 
 后续需分别录制：真实条纹、百叶窗、文字、反射、快速平移、曝光切换、近静止干扰及屏幕内容滚动；按整段视频/场景隔离开发与验证。先固定算法，再测未见场景。
 
