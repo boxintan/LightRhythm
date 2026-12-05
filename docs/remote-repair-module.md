@@ -74,7 +74,7 @@ private val pipeline = PhotoProcessingPipeline(selectPhotoProcessor())
 
 | 文件 | 职责 |
 | --- | --- |
-| `RemoteRepairConfig` | 配置与开关判断；提示词 = 「内容不变」固定规则 + A 的实测结论 |
+| `RemoteRepairConfig` | 配置与开关判断；中文提示词 = 明确的「图片修复任务」+ 内容保持规则 + A 的实测结论 |
 | `RemoteRepairHint` | A 的 `BandingResult` 压缩成中立的结论对象，客户端不依赖 A 的包 |
 | `RemoteRepairClient` | 可替换的接口边界，接收图片 + 检测结论 |
 | `ImageApiJson` | 窄 JSON 转义/取字段，两个协议共用，不引入 JSON 依赖 |
@@ -85,6 +85,17 @@ private val pipeline = PhotoProcessingPipeline(selectPhotoProcessor())
 | `JpegSize` / `VolcengineSize` | 从 JPEG 头读尺寸，并按 Ark 的像素范围/宽高比约束换算 |
 | `RemoteRepairProcessor` | A 检测 → 结论 → 编码 JPEG → 调用 → 解码结果 |
 | `ProcessorSelection` | 云端/本地的选择点、provider → 客户端的唯一分派点 |
+
+## 提示词为什么这样写
+
+2026-12-05 调整，针对「模型不修、只识别或轻微重绘」的问题：
+
+- **第一句就声明这是修复任务**：「请直接输出修复后的图片，不要描述、识别或分析图片内容」。
+  不这样写，豆包容易退化成看图或轻量重绘，横纹原样保留。
+- **用中文**。豆包是中文原生模型，中文指令的遵从度高于英文。
+- **不再提修复强度**。之前会拼上 `Strength: subtle/moderate`，低档位等于暗示模型「少改」，
+  反而保住横纹；现在一律要求「彻底去除」。
+- **内容保持规则保留但放在后面**，避免「必须完全不变」压过「去横纹」这个主任务。
 
 Ark 侧的关键约束（2026-12-05 实测）：
 

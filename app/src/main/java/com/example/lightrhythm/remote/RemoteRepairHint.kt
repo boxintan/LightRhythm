@@ -30,26 +30,26 @@ internal data class RemoteRepairHint(
         MIXED,
     }
 
-    /** One English sentence describing exactly what the detector measured. */
-    val promptDescription: String
+    /** One Chinese sentence describing exactly what the detector measured. */
+    val chineseDescription: String
         get() = buildString {
             append(
                 when (kind) {
-                    Kind.LUMINANCE -> "periodic brightness banding"
-                    Kind.COLOR -> "periodic colour banding with no brightness variation"
-                    Kind.MIXED -> "periodic brightness and colour banding"
+                    Kind.LUMINANCE -> "周期性明暗横纹"
+                    Kind.COLOR -> "周期性彩色横纹（画面明暗没有变化）"
+                    Kind.MIXED -> "周期性的明暗与彩色横纹"
                 }
             )
             if (channels.isNotEmpty()) {
-                append(" in the ${channels.joinToString(" and ")} channels")
+                append("，出现在 ${channels.joinToString(" 和 ")} 通道")
             }
-            periodRows?.let { append(", one band every ~$it image rows") }
+            periodRows?.let { append("，大约每 $it 行一条") }
         }
 
     companion object {
         /**
-         * Returns null when A reported nothing this module may repair; the caller must not
-         * spend a cloud request in that case.
+         * Returns null when A reported no specific periodicity. The caller still repairs:
+         * the hint only sharpens the prompt, it never gates the request.
          */
         fun from(detection: BandingResult): RemoteRepairHint? {
             val colourChannels = detection.colorEvidence?.channels

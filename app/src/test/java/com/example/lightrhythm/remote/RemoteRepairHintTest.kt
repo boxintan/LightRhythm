@@ -21,8 +21,8 @@ class RemoteRepairHintTest {
         assertEquals(RemoteRepairHint.Kind.LUMINANCE, hint.kind)
         assertEquals(32, hint.periodRows)
         assertTrue(hint.channels.isEmpty())
-        assertTrue(hint.promptDescription.contains("brightness"))
-        assertTrue(hint.promptDescription.contains("32"))
+        assertTrue(hint.chineseDescription.contains("明暗"))
+        assertTrue(hint.chineseDescription.contains("32 行"))
     }
 
     @Test
@@ -34,9 +34,9 @@ class RemoteRepairHintTest {
         assertEquals(RemoteRepairHint.Kind.COLOR, hint.kind)
         assertEquals(391, hint.periodRows)
         assertEquals(listOf("R-G", "B-G"), hint.channels)
-        assertTrue(hint.promptDescription.contains("colour"))
-        assertTrue(hint.promptDescription.contains("R-G and B-G"))
-        assertTrue(hint.promptDescription.contains("391"))
+        assertTrue(hint.chineseDescription.contains("彩色"))
+        assertTrue(hint.chineseDescription.contains("R-G 和 B-G"))
+        assertTrue(hint.chineseDescription.contains("391"))
     }
 
     @Test
@@ -86,19 +86,20 @@ class RemoteRepairHintTest {
         val hint = RemoteRepairHint.from(detection(BandingStatus.SUSPECTED))!!
 
         assertNull(hint.periodRows)
-        assertFalse(hint.promptDescription.contains("~"))
+        assertFalse(hint.chineseDescription.contains("~"))
     }
 
     @Test
     fun thePromptCarriesTheMeasurementAndKeepsTheContentRule() {
         val hint = RemoteRepairHint.from(detection(BandingStatus.SUSPECTED, period = 32))!!
 
-        val prompt = RemoteRepairConfig().promptFor(hint, "moderate")
+        val prompt = RemoteRepairConfig().promptFor(hint)
 
-        assertTrue("the fixed rule must survive", prompt.contains("unchanged"))
-        assertTrue("A's measurement must reach the model", prompt.contains("32 image rows"))
-        assertTrue(prompt.contains("moderate"))
-        assertTrue(prompt.contains("Remove exactly that banding"))
+        assertTrue("the edit task must be stated first", prompt.contains("这是一张需要修复的照片"))
+        assertTrue(prompt.contains("不要描述、识别或分析"))
+        assertTrue("the content rule must survive", prompt.contains("保持不变"))
+        assertTrue("A's measurement must reach the model", prompt.contains("32 行"))
+        assertTrue(prompt.contains("不要保留任何条纹"))
     }
 
     private fun detection(

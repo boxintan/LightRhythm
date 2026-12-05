@@ -39,28 +39,28 @@ internal data class RemoteRepairConfig(
         get() = baseUrl.trimEnd('/') + "/images/generations"
 
     /**
-     * The instruction sent to the model: the fixed no-content-change rule plus what A measured.
-     * Keeping both in one place makes the evidence visible in unit tests.
+     * The instruction sent to the model.
+     *
+     * Written in Chinese for Doubao/Seedream, and phrased as an edit command in the first
+     * sentence: without that, the model tends to describe or lightly re-render the photo
+     * instead of removing the banding. The strength slider is deliberately not mentioned —
+     * a "subtle" hint can talk the model out of editing at all.
      */
-    fun promptFor(hint: RemoteRepairHint?, strengthHint: String): String {
+    fun promptFor(hint: RemoteRepairHint?): String {
         val measurement = hint?.let {
-            "The detector measured ${it.promptDescription}. Remove exactly that banding and nothing else."
-        } ?: "The detector found no clear periodicity; inspect the image itself and remove any " +
-            "visible flicker or colour banding."
-        return "${prompt.trimEnd()} $measurement Strength: $strengthHint."
+            "检测结果：${it.chineseDescription}。请只修复这些横纹，不要保留任何条纹。"
+        } ?: "检测没有给出明确结论；请自行检查整张图片，去除所有可见的水平频闪横纹。"
+        return "${prompt.trimEnd()} $measurement"
     }
 
     companion object {
         const val DEFAULT_PROMPT =
-            "Remove horizontal flicker banding and colour banding caused by a camera photographing " +
-                "a screen or LED light. Keep every detail of the scene unchanged: text, faces, edges " +
-                "and framing must stay identical."
+            "这是一张需要修复的照片。请直接输出修复后的图片，不要描述、识别或分析图片内容。" +
+                "画面中存在拍摄屏幕或 LED 时产生的水平频闪横纹，表现为周期性的明暗条纹或偏红、偏蓝的彩色条纹。" +
+                "请彻底去除这些横纹，使受影响区域恢复均匀；除此之外，保持场景内容、构图、文字、人脸和边缘不变。"
 
         const val DEFAULT_OPENAI_MODEL = "gpt-image-1"
         const val DEFAULT_VOLCENGINE_MODEL = "doubao-seedream-5-0-pro-260628"
-
-        fun strengthHint(strength: Float): String =
-            if (strength >= 0.75f) "strong" else if (strength >= 0.4f) "moderate" else "subtle"
 
         fun fromBuildConfig(): RemoteRepairConfig {
             val provider = providerFrom(BuildConfig.REMOTE_REPAIR_PROVIDER)

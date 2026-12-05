@@ -40,26 +40,21 @@ class RemoteRepairConfigTest {
     }
 
     @Test
-    fun strengthIsSummarisedIntoThreeHints() {
-        assertEquals("strong", RemoteRepairConfig.strengthHint(1f))
-        assertEquals("moderate", RemoteRepairConfig.strengthHint(0.5f))
-        assertEquals("subtle", RemoteRepairConfig.strengthHint(0.1f))
-    }
-
-    @Test
     fun thePromptStillRepairsWhenTheDetectorIsUnsure() {
-        val prompt = RemoteRepairConfig().promptFor(null, "moderate")
+        val prompt = RemoteRepairConfig().promptFor(null)
 
-        assertTrue("A's 'no clear periodicity' must not stop the repair",
-            prompt.contains("no clear periodicity"))
-        assertTrue(prompt.contains("remove any visible"))
-        assertTrue(prompt.contains("unchanged"))
+        assertTrue("a null hint must not stop the repair", prompt.contains("检测没有给出明确结论"))
+        assertTrue(prompt.contains("去除所有可见的水平频闪横纹"))
+        assertTrue(prompt.contains("保持不变"))
     }
 
     @Test
     fun theDefaultPromptForbidsContentChanges() {
-        val prompt = RemoteRepairConfig.DEFAULT_PROMPT.lowercase()
-        assertTrue(prompt.contains("unchanged"))
-        assertTrue(prompt.contains("banding"))
+        val prompt = RemoteRepairConfig.DEFAULT_PROMPT
+
+        assertTrue(prompt.contains("保持不变"))
+        assertTrue(prompt.contains("横纹"))
+        assertTrue("the edit task must be explicit", prompt.contains("直接输出修复后的图片"))
+        assertTrue(prompt.contains("不要描述、识别或分析"))
     }
 }

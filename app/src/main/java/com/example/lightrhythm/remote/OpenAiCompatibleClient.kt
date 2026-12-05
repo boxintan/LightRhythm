@@ -25,12 +25,11 @@ internal class OpenAiCompatibleClient(
             val context = currentCoroutineContext()
 
             val boundary = "----lightrhythm" + BOUNDARY_COUNTER.incrementAndGet()
-            val strengthHint = RemoteRepairConfig.strengthHint(strength)
             val body = OpenAiImageEditProtocol.multipartBody(
                 boundary = boundary,
                 fields = mapOf(
                     "model" to config.model,
-                    "prompt" to config.promptFor(hint, strengthHint),
+                    "prompt" to config.promptFor(hint),
                     "n" to "1",
                     "response_format" to "b64_json",
                 ),

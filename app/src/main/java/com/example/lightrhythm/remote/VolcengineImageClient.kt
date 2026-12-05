@@ -28,7 +28,7 @@ internal class VolcengineImageClient(
                 ?: "2K"
             val body = VolcengineImageProtocol.requestBody(
                 model = config.model,
-                prompt = config.promptFor(hint, RemoteRepairConfig.strengthHint(strength)),
+                prompt = config.promptFor(hint),
                 imageDataUri = VolcengineImageProtocol.imageDataUri(image),
                 size = size,
             )
