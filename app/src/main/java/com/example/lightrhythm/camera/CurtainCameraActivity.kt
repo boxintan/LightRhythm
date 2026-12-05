@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.lightrhythm.ui.theme.LightRhythmTheme
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
 
 class CurtainCameraActivity : ComponentActivity() {
@@ -38,6 +40,15 @@ class CurtainCameraActivity : ComponentActivity() {
     private var error by mutableStateOf<String?>(null)
     private var geometry by mutableStateOf<FrameGeometry?>(null)
     private var region by mutableStateOf(CurtainRegion.Default)
+    private var confirmed by mutableStateOf(false)
+    private var showCorrected by mutableStateOf(true)
+    private var detectionMessage by mutableStateOf("请先框选并确认幕布")
+    private val frameSettings = AtomicReference(FrameSettings(0, CurtainRegion.Default, false))
+    private val liveAssessment = AtomicReference<LiveAssessment?>()
+    private val engine: CurtainBandingEngine = ProjectionBandingEngine()
+    private var analyzedRevision = -1L // Camera worker only
+    private var analyzedGeometry: FrameGeometry? = null
+    private var lastPostedStatus: String? = null
     @Volatile private var cameraActive = false
     @Volatile private var previousGeometry: FrameGeometry? = null
     private val permission = registerForActivityResult(RequestPermission()) { granted ->
@@ -45,7 +56,6 @@ class CurtainCameraActivity : ComponentActivity() {
         if (granted && cameraActive) openCamera()
         else if (!granted) error = "请允许使用相机。也可以在系统设置里开启光律的相机权限。"
     }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -56,6 +66,8 @@ class CurtainCameraActivity : ComponentActivity() {
         savedInstanceState?.getFloatArray("curtain")?.takeIf { it.size == 8 }?.let { saved ->
             region = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
         }
+        confirmed = savedInstanceState?.getBoolean("confirmed") ?: false
+        updateRegion(region, confirmed)
         session = CurtainCameraSession(this, this, ::onFrame, { ready = it }, { error = it })
         setContent {
             LightRhythmTheme {
@@ -95,6 +107,7 @@ class CurtainCameraActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
+        outState.putBoolean("confirmed", confirmed)
         super.onSaveInstanceState(outState)
     }
 
@@ -102,24 +115,66 @@ class CurtainCameraActivity : ComponentActivity() {
     private fun openCamera() {
         if (preview == null) return
         error = null
+        updateRegion(region, confirmed)
         session.start(windowManager.defaultDisplay.rotation,
             resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
     }
 
     private fun closeCamera() {
         session.stop()
+        updateRegion(region, confirmed)
         preview?.show(null)
         previousGeometry = null
         geometry = null
     }
 
     private fun onFrame(frame: CameraFrame) {
-        if (!cameraActive) return
-        preview?.show(frame)
+        if (!cameraActive || !session.isCurrent(frame)) return
+        val settings = frameSettings.get()
+        if (settings.revision != analyzedRevision || analyzedGeometry != frame.geometry) {
+            engine.reset()
+            analyzedRevision = settings.revision
+            analyzedGeometry = frame.geometry
+            lastPostedStatus = null
+            liveAssessment.set(null)
+        }
+        val sensorRegion = settings.region.inSensorCoordinates(frame.geometry.rotation)
+        val analysis = if (!settings.confirmed) CurtainAnalysis("请先框选并确认幕布")
+        else try {
+            engine.analyze(frame.input(sensorRegion))
+        } catch (_: Exception) {
+            engine.reset()
+            CurtainAnalysis("无法分析当前画面，显示原画面")
+        }
+        if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) return
+        val now = SystemClock.elapsedRealtimeNanos()
+        val correction = analysis.correction?.takeIf {
+            now - frame.receivedNanos <= PREVIEW_BUDGET_NANOS && it.matches(frame.id, frame.geometry.height)
+        }
+        if (correction != null) liveAssessment.set(LiveAssessment(settings.revision, now))
+        else liveAssessment.set(null)
+        preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion, correction))
+        val message = if (analysis.correction != null && correction == null) "当前帧校正超时，显示原画面" else analysis.message
+        if (lastPostedStatus != message) {
+            lastPostedStatus = message
+            runOnUiThread {
+                if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) detectionMessage = message
+            }
+        }
         if (previousGeometry != frame.geometry) {
             previousGeometry = frame.geometry
-            runOnUiThread { if (cameraActive) geometry = frame.geometry }
+            runOnUiThread { if (cameraActive && session.isCurrent(frame)) geometry = frame.geometry }
         }
+    }
+
+    private fun updateRegion(next: CurtainRegion, apply: Boolean) {
+        if (next != region || apply != confirmed) detectionMessage = if (apply) "正在确认色带" else "请先框选并确认幕布"
+        region = next
+        confirmed = apply
+        val settings = FrameSettings(frameSettings.get().revision + 1, next, apply)
+        frameSettings.set(settings)
+        liveAssessment.set(null)
+        preview?.setCorrectionRevision(settings.revision)
     }
 
     @Composable
@@ -140,13 +195,33 @@ class CurtainCameraActivity : ComponentActivity() {
                 preview?.let { surface ->
                     AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
                 }
-                geometry?.let { size -> CurtainOverlay(size, region) { region = it } }
+                geometry?.let { size -> CurtainOverlay(size, region) { updateRegion(it, false) } }
                 if (authorized && !ready && error == null) CircularProgressIndicator()
             }
-            if (geometry != null) Text("拖动四角，让幕布框避开人物和边缘。")
+            if (geometry != null) {
+                Text(detectionMessage)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = { updateRegion(region, true) }, enabled = !confirmed) { Text("确认幕布") }
+                    Switch(checked = showCorrected, onCheckedChange = {
+                        showCorrected = it
+                        preview?.showCorrection(it)
+                    })
+                    Text(if (showCorrected) "实时修复" else "原画面")
+                }
+                if (!confirmed) Text("拖动四角，让幕布框避开人物和边缘。")
+            }
         }
     }
+
 }
+
+private data class FrameSettings(val revision: Long, val region: CurtainRegion, val confirmed: Boolean)
+private data class LiveAssessment(val revision: Long, val verifiedNanos: Long)
+
+private fun CameraFrame.input(region: CurtainRegion) =
+    CurtainFrameInput(id, timestampNanos, geometry, region) { row, pixels ->
+        bitmap.getPixels(pixels, 0, geometry.width, 0, row, geometry.width, 1)
+    }
 
 @Composable
 private fun CurtainOverlay(geometry: FrameGeometry, region: CurtainRegion, onRegion: (CurtainRegion) -> Unit) {

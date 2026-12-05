@@ -24,6 +24,7 @@ import kotlin.math.roundToInt
 
 internal data class CameraFrame(
     val id: Long,
+    val sessionId: Long,
     val timestampNanos: Long,
     val receivedNanos: Long,
     val bitmap: Bitmap,
@@ -91,7 +92,7 @@ internal class CurtainCameraSession(
             val rotation = image.imageInfo.rotationDegrees
             val timestamp = image.imageInfo.timestamp
             val bitmap = boundPreview(image.toBitmap(), crop)
-            CameraFrame(frameIds.incrementAndGet(), timestamp, received, bitmap,
+            CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap,
                 FrameGeometry(bitmap.width, bitmap.height, rotation))
         } catch (_: Exception) {
             main.execute {
@@ -103,6 +104,8 @@ internal class CurtainCameraSession(
         }
         if (request == epoch.get()) onFrame(frame)
     }
+
+    fun isCurrent(frame: CameraFrame): Boolean = frame.sessionId == epoch.get()
 
     fun stop() {
         epoch.incrementAndGet()
