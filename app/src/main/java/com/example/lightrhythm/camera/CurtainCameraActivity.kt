@@ -56,6 +56,7 @@ class CurtainCameraActivity : ComponentActivity() {
     private var detectionMessage by mutableStateOf(SEARCHING)
     private var lumaMessage by mutableStateOf<String?>(null)
     private var colorMessage by mutableStateOf<String?>(null)
+    private var moireMessage by mutableStateOf<String?>(null)
     private var neutralSource by mutableStateOf(false)
     private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
     private val liveAssessment = AtomicReference<LiveAssessment?>()
@@ -64,6 +65,7 @@ class CurtainCameraActivity : ComponentActivity() {
     private var lastPostedStatus: String? = null
     private var lastPostedLumaStatus: String? = null
     private var lastPostedColorStatus: String? = null
+    private var lastPostedMoireStatus: String? = null
     private var lastPostedRegion: CurtainRegion? = null
     @Volatile private var cameraActive = false
     private val permission = registerForActivityResult(RequestPermission()) { granted ->
@@ -151,6 +153,7 @@ class CurtainCameraActivity : ComponentActivity() {
         refreshFrameRegion()
         preview?.show(null)
         geometry = null
+        moireMessage = null
     }
 
     private fun onFrame(frame: CameraFrame) {
@@ -191,11 +194,16 @@ class CurtainCameraActivity : ComponentActivity() {
         val message = if (analysis.correction != null && correction == null) "当前帧校正超时，显示原画面" else analysis.message
         val luma = evidence.curtainStatus()
         val color = evidence.curtainColorStatus()
-        if (lastPostedStatus != message || lastPostedRegion != uprightRegion || lastPostedLumaStatus != luma || lastPostedColorStatus != color) {
+        val moire = frame.moireEvidence?.takeIf {
+            it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos
+        }.curtainMoireStatus()
+        if (lastPostedStatus != message || lastPostedRegion != uprightRegion || lastPostedLumaStatus != luma ||
+            lastPostedColorStatus != color || lastPostedMoireStatus != moire) {
             lastPostedStatus = message
             lastPostedRegion = uprightRegion
             lastPostedLumaStatus = luma
             lastPostedColorStatus = color
+            lastPostedMoireStatus = moire
             runOnUiThread {
                 if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) {
                     geometry = frame.geometry
@@ -203,6 +211,7 @@ class CurtainCameraActivity : ComponentActivity() {
                     automaticRegion = uprightRegion.takeIf { settings.manualRegion == null }
                     lumaMessage = luma
                     colorMessage = color
+                    moireMessage = moire
                 }
             }
         }
@@ -301,6 +310,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 Text("彩色修复 · " + detectionMessage)
                 lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
                 colorMessage?.let { Text("彩色检测 · " + it, style = MaterialTheme.typography.bodySmall) }
+                moireMessage?.let { Text("原图摩尔纹 · " + it, style = MaterialTheme.typography.bodySmall) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = neutralSource, modifier = Modifier.semantics {
                         contentDescription = "确认原画面为白色或灰色"

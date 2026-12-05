@@ -2,7 +2,6 @@ package com.example.lightrhythm.camera
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Rational
@@ -18,8 +17,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
-import com.example.lightrhythm.model.FrameRegion
-import com.example.lightrhythm.model.LumaFrame
+import com.example.lightrhythm.detection.RealtimeMoireResult
 import com.example.lightrhythm.model.RealtimeDetectionResult
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -35,6 +33,7 @@ internal data class CameraFrame(
     val geometry: FrameGeometry,
     val lumaEvidence: RealtimeDetectionResult? = null,
     val selection: CurtainFrameSelection? = null,
+    val moireEvidence: RealtimeMoireResult? = null,
 )
 
 internal data class CurtainFrameRequest(val revision: Long, val manualRegion: CurtainRegion?, val editing: Boolean = false,
@@ -111,10 +110,10 @@ internal class CurtainCameraSession(
             val geometry = FrameGeometry(bitmap.width, bitmap.height, rotation)
             val settings = regionRequest()
             val selection = selectRegion(settings, bitmap, geometry)
-            val luminance = selection.sensorRegion?.let {
-                lumaProbe.analyze(bitmap, timestamp, selection.streamId, it, settings.neutralSource)
-            }
-            CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry, luminance, selection)
+            val evidence = lumaProbe.inspect(bitmap, timestamp, request, selection.streamId,
+                selection.sensorRegion, settings.neutralSource)
+            CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry,
+                evidence.banding, selection, evidence.moire)
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")

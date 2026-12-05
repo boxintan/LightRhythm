@@ -33,7 +33,7 @@ class CurtainColorPipelineTest {
             val source = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
             try {
                 val timestamp = i * 33_333_333L
-                val detected = probe.analyze(source, timestamp, 17, region, true)
+                val detected = probe.inspect(source, timestamp, 1, 17, region, true).banding
                 val input = CurtainFrameInput(i.toLong(), timestamp, FrameGeometry(width, height, 0), region) { y, out ->
                     source.getPixels(out, 0, width, 0, y, width, 1)
                 }
@@ -104,12 +104,15 @@ class CurtainColorPipelineTest {
                         val region = if (run === automatic) autoRegion else manual
                         val stream = if (run === automatic) tracker.streamId else 500L
                         if (stream != run.stream) { run.engine.reset(); run.stream = stream }
+                        // Exercise the same combined raw-frame adapter as the camera session.
+                        val evidence = run.probe.inspect(bitmap, timestamp, 71, stream, region, true)
+                        assertEquals(timestamp, evidence.moire.timestampNs)
                         if (region == null) {
                             report.appendLine("${run.label},$index,$timestamp,false,,false,false,no_region,false,false,0")
                             continue
                         }
                         run.located++
-                        val detected = run.probe.analyze(bitmap, timestamp, stream, region, true)
+                        val detected = evidence.banding
                         val colorConfirmed = detected.curtainColorConfirmed(stream, timestamp)
                         if (colorConfirmed) run.detected++
                         val frame = CurtainFrameInput(index, timestamp, FrameGeometry(bitmap.width, bitmap.height, 90), region) { y, row ->

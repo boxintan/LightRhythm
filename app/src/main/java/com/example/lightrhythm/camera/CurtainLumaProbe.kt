@@ -2,6 +2,9 @@ package com.example.lightrhythm.camera
 
 import android.graphics.Bitmap
 import com.example.lightrhythm.detection.RealtimeBandingDetector
+import com.example.lightrhythm.detection.RealtimeMoireMonitor
+import com.example.lightrhythm.detection.RealtimeMoireResult
+import com.example.lightrhythm.detection.RealtimeMoireStatus
 import com.example.lightrhythm.model.FrameRegion
 import com.example.lightrhythm.model.LumaFrame
 import com.example.lightrhythm.model.RealtimeDetectionResult
@@ -15,29 +18,49 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Only called on the analyzer thread while CameraX owns the Y plane. */
+internal data class CurtainFrameDetections(val banding: RealtimeDetectionResult?, val moire: RealtimeMoireResult)
+
+/** Only called serially on the camera analyzer thread, before repair/rendering. */
 internal class CurtainLumaProbe {
     private val detector = RealtimeBandingDetector()
+    private val moireMonitor = RealtimeMoireMonitor()
     private var pixels = IntArray(0)
     private var luminance = ByteBuffer.allocate(0)
 
     /** Uses the same cropped, unrotated Bitmap as the repair/render path. No matrix guessing. */
     fun analyze(bitmap: Bitmap, timestampNs: Long, streamId: Long,
         sensorRegion: CurtainRegion, neutralSource: Boolean): RealtimeDetectionResult? {
+        val frame = bitmapFrame(bitmap, timestampNs, streamId, neutralSource, needsLuma = true)
+        return analyze(frame, frame.region, sensorRegion)
+    }
+
+    /** Moire always sees the entire ORIGINAL preview, including when no curtain is located.
+     * The camera epoch is independent of manual curtain selection and neutral-source consent.
+     */
+    fun inspect(bitmap: Bitmap, timestampNs: Long, cameraStreamId: Long, selectionStreamId: Long,
+        sensorRegion: CurtainRegion?, neutralSource: Boolean): CurtainFrameDetections {
+        val raw = bitmapFrame(bitmap, timestampNs, cameraStreamId, neutralSource, needsLuma = sensorRegion != null)
+        val moire = moireMonitor.analyze(raw)
+        val banding = sensorRegion?.let { analyze(raw.copy(streamId = selectionStreamId), raw.region, it) }
+        return CurtainFrameDetections(banding, moire)
+    }
+
+    private fun bitmapFrame(bitmap: Bitmap, timestampNs: Long, streamId: Long,
+        neutralSource: Boolean, needsLuma: Boolean): LumaFrame {
         val count = bitmap.width * bitmap.height
         if (pixels.size != count) {
             pixels = IntArray(count)
             luminance = ByteBuffer.allocate(count)
         }
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-        for (i in pixels.indices) {
+        if (needsLuma) for (i in pixels.indices) {
             val p = pixels[i]
             val r = (p ushr 16) and 255; val g = (p ushr 8) and 255; val b = p and 255
             luminance.put(i, ((299 * r + 587 * g + 114 * b + 500) / 1000).toByte())
         }
-        return analyze(LumaFrame(timestampNs, bitmap.width, bitmap.height, luminance, bitmap.width,
+        return LumaFrame(timestampNs, bitmap.width, bitmap.height, luminance, bitmap.width,
             streamId = streamId, color = ArgbColorPixels(pixels, bitmap.width),
-            assumeNeutralBackground = neutralSource), FrameRegion(0, 0, bitmap.width, bitmap.height), sensorRegion)
+            assumeNeutralBackground = neutralSource)
     }
 
     fun analyze(frame: LumaFrame, crop: FrameRegion, sensorRegion: CurtainRegion): RealtimeDetectionResult? {
@@ -100,3 +123,15 @@ internal fun RealtimeDetectionResult?.curtainColorStatus(): String = when (this?
 /** Capture admission is a detection verdict, not proof that preview repair already succeeded. */
 internal fun RealtimeDetectionResult?.curtainColorConfirmed(streamId: Long, timestampNs: Long): Boolean =
     this != null && this.streamId == streamId && this.timestampNs == timestampNs && color.isSuspected
+
+internal fun RealtimeMoireResult?.curtainMoireStatus(): String = when (this?.status) {
+    RealtimeMoireStatus.SUSPECTED_MOIRE -> "近期疑似摩尔纹"
+    RealtimeMoireStatus.SPATIAL_CANDIDATE -> "近期有局部颜色纹理线索，继续扫描"
+    RealtimeMoireStatus.SCANNING -> "扫描中（$testedCells/$totalCells）"
+    RealtimeMoireStatus.NO_CLEAR_MOIRE -> "近期采样未见明确摩尔纹"
+    RealtimeMoireStatus.SCENE_CHANGED -> "场景变化，正在重新扫描"
+    RealtimeMoireStatus.NO_COLOR_DATA -> "当前帧缺少颜色数据"
+    RealtimeMoireStatus.INSUFFICIENT_DATA -> "原图尺寸不足，暂未评估"
+    RealtimeMoireStatus.STALE_FRAME -> "等待新帧"
+    null -> "等待原始画面"
+}

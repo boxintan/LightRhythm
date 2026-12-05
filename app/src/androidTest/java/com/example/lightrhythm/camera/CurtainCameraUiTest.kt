@@ -17,6 +17,10 @@ class CurtainCameraUiTest {
         compose.waitUntil(30_000) {
             compose.onAllNodesWithText("手动调框").fetchSemanticsNodes().isNotEmpty()
         }
+        // Monitoring must start in automatic mode, without a manually selected screen.
+        compose.waitUntil(30_000) {
+            compose.onAllNodesWithText("原图摩尔纹 · ", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("手动调框").performClick()
         compose.onNodeWithContentDescription("确认原画面为白色或灰色").performClick().assertIsOn()
         compose.waitUntil(30_000) {
@@ -27,6 +31,7 @@ class CurtainCameraUiTest {
         compose.onNodeWithText("彩色修复 · ", substring = true).assertExists()
         compose.onNodeWithText("明暗检测 · ", substring = true).assertExists()
         compose.onNodeWithText("彩色检测 · ", substring = true).assertExists()
+        compose.onNodeWithText("原图摩尔纹 · ", substring = true).assertExists()
         val output = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),
             "curtain-detection-ui.png")
         output.outputStream().use {
