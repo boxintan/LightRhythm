@@ -1,6 +1,10 @@
 # LightRhythm
 Android-based LED flicker banding detection and photo restoration
 
+## 实时明暗条纹检测（开发模块）
+
+新增纯 Kotlin 的 `RealtimeBandingDetector`：接收相机 Y 平面和目标区域，输出当前帧的周期、相位及多帧变化证据。该模块不修改像素，尚未接入实时相机页面，也未提供训练好的 AI 模型。相机、坐标与缓冲区接入约定、适用范围和验证方法见 [实时检测接口说明](docs/realtime-detection.md)。
+
 ## App 内检查更新
 
 安装包含此功能的版本后，点击页面右上方的 **检查更新 → 下载新版 → 安装更新**。
