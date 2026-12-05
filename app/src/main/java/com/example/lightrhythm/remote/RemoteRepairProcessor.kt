@@ -6,7 +6,6 @@ import com.example.lightrhythm.PhotoProcessor
 import com.example.lightrhythm.ProcessingResult
 import com.example.lightrhythm.detection.detectBanding
 import com.example.lightrhythm.model.BandingResult
-import com.example.lightrhythm.model.BandingStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -43,10 +42,11 @@ internal class RemoteRepairProcessor(
         }
 
         val context = currentCoroutineContext()
+        // A's detection always runs and is shown in the UI, but its verdict must not block
+        // repair: whatever A reports, the vision model decides on the image itself.
         val detection = detect(source)
         context.ensureActive()
         val hint = RemoteRepairHint.from(detection)
-            ?: return ProcessingResult.NotApplied(messageFor(detection.status))
 
         val jpeg = withContext(Dispatchers.IO) {
             ByteArrayOutputStream().use { out ->
@@ -71,14 +71,6 @@ internal class RemoteRepairProcessor(
             return ProcessingResult.NotApplied("云端修复未返回新图片，未生成修复预览。")
         }
         return ProcessingResult.Preview(bitmap)
-    }
-
-    private fun messageFor(status: BandingStatus): String = when (status) {
-        BandingStatus.NO_CLEAR_PERIODICITY -> "未发现明确的周期性横纹，未调用云端修复。"
-        BandingStatus.LOW_AMPLITUDE -> "横纹幅度过低，未调用云端修复。"
-        BandingStatus.INCONSISTENT_REGIONS -> "横纹在画面各区域不一致，未调用云端修复。"
-        BandingStatus.INSUFFICIENT_DATA -> "画面数据不足，无法判断横纹，未调用云端修复。"
-        else -> "未检测到可修复的横纹，未调用云端修复。"
     }
 
     companion object {

@@ -47,6 +47,16 @@ class RemoteRepairConfigTest {
     }
 
     @Test
+    fun thePromptStillRepairsWhenTheDetectorIsUnsure() {
+        val prompt = RemoteRepairConfig().promptFor(null, "moderate")
+
+        assertTrue("A's 'no clear periodicity' must not stop the repair",
+            prompt.contains("no clear periodicity"))
+        assertTrue(prompt.contains("remove any visible"))
+        assertTrue(prompt.contains("unchanged"))
+    }
+
+    @Test
     fun theDefaultPromptForbidsContentChanges() {
         val prompt = RemoteRepairConfig.DEFAULT_PROMPT.lowercase()
         assertTrue(prompt.contains("unchanged"))

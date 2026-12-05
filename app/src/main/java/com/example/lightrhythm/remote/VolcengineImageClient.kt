@@ -18,7 +18,7 @@ internal class VolcengineImageClient(
     private val config: RemoteRepairConfig,
 ) : RemoteRepairClient {
 
-    override suspend fun repair(image: ByteArray, hint: RemoteRepairHint, strength: Float): ByteArray =
+    override suspend fun repair(image: ByteArray, hint: RemoteRepairHint?, strength: Float): ByteArray =
         withContext(Dispatchers.IO) {
             require(config.enabled) { "Remote repair is not configured" }
             val context = currentCoroutineContext()

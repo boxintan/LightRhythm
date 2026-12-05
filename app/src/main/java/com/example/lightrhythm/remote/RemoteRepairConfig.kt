@@ -42,9 +42,13 @@ internal data class RemoteRepairConfig(
      * The instruction sent to the model: the fixed no-content-change rule plus what A measured.
      * Keeping both in one place makes the evidence visible in unit tests.
      */
-    fun promptFor(hint: RemoteRepairHint, strengthHint: String): String =
-        "${prompt.trimEnd()} The detector measured ${hint.promptDescription}. " +
-            "Remove exactly that banding and nothing else. Strength: $strengthHint."
+    fun promptFor(hint: RemoteRepairHint?, strengthHint: String): String {
+        val measurement = hint?.let {
+            "The detector measured ${it.promptDescription}. Remove exactly that banding and nothing else."
+        } ?: "The detector found no clear periodicity; inspect the image itself and remove any " +
+            "visible flicker or colour banding."
+        return "${prompt.trimEnd()} $measurement Strength: $strengthHint."
+    }
 
     companion object {
         const val DEFAULT_PROMPT =
