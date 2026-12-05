@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.example.lightrhythm.remote.selectPhotoProcessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -16,8 +17,12 @@ import kotlinx.coroutines.withContext
 internal class PhotoViewModel(application: Application, private val saved: SavedStateHandle) :
     AndroidViewModel(application) {
     private val context = application.applicationContext
-    private val pipeline = PhotoProcessingPipeline(BandingPhotoProcessor)
-    private val detectionPipeline = PhotoDetectionPipeline()
+    // Cloud repair (temporary, preliminary round) is used only when local.properties
+    // configures it; otherwise this resolves to BandingPhotoProcessor. See remote/.
+    private val photoProcessor = selectPhotoProcessor()
+    private val pipeline = PhotoProcessingPipeline(photoProcessor)
+    var neutralBackground by mutableStateOf(saved.get<Boolean>("neutralBackground") ?: false)
+        private set
     var bitmap by mutableStateOf<Bitmap?>(null)
         private set
     var loading by mutableStateOf<Boolean>(false)
@@ -87,12 +92,22 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         viewModelScope.launch { analyze(source) }
     }
 
+    fun changeNeutralBackground(value: Boolean) {
+        if (busy || value == neutralBackground) return
+        neutralBackground = value
+        saved["neutralBackground"] = value
+        detectAgain()
+    }
+
     private suspend fun analyze(source: Bitmap) {
         detecting = true
         detection = null
         detectionError = null
         try {
-            detection = detectionPipeline.run(source)
+            val assumeNeutralBackground = neutralBackground
+            detection = PhotoDetectionPipeline {
+                com.example.lightrhythm.detection.detectBanding(it, assumeNeutralBackground = assumeNeutralBackground)
+            }.run(source)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -124,28 +139,45 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
 
     fun process() {
         val source = bitmap ?: return
-        if (!busy) {
-            processing = true
-            clearRepair()
-            viewModelScope.launch {
-                try {
-                    val timed = pipeline.run(source, strength = 1f)
-                    when (val result = timed.result) {
-                        ProcessingResult.NotIntegrated ->
-                            processingMessage = "算法尚未接入，未生成修复结果。"
-                        is ProcessingResult.NotApplied -> processingMessage = result.message
-                        is ProcessingResult.Preview -> {
-                            repairedPreview = result.bitmap
-                            processingMessage = "修复预览耗时：${timed.elapsedMs} ms"
-                        }
+        if (busy) return
+        if (photoProcessor === BandingPhotoProcessor) {
+            val result = detection
+            val unsupportedMessage = when {
+                result?.result?.localizedStripes?.isNotEmpty() == true ->
+                    "局部条纹暂不支持修复，未生成修复预览。"
+                result?.result?.localBandingEvidence != null ->
+                    "局部或倾斜横纹暂不支持修复，未生成修复预览。"
+                result?.moire?.isSuspected == true ->
+                    "疑似摩尔纹暂不支持修复，未生成修复预览。"
+                result?.result?.broadColorEvidence != null ->
+                    "宽幅颜色横带暂不支持修复，未生成修复预览。"
+                else -> null
+            }
+            if (unsupportedMessage != null) {
+                processingMessage = unsupportedMessage
+                return
+            }
+        }
+        processing = true
+        clearRepair()
+        viewModelScope.launch {
+            try {
+                val timed = pipeline.run(source, strength = 1f)
+                when (val result = timed.result) {
+                    ProcessingResult.NotIntegrated ->
+                        processingMessage = "算法尚未接入，未生成修复结果。"
+                    is ProcessingResult.NotApplied -> processingMessage = result.message
+                    is ProcessingResult.Preview -> {
+                        repairedPreview = result.bitmap
+                        processingMessage = "修复预览耗时：${timed.elapsedMs} ms"
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    processingMessage = "处理失败，请重试。原始照片未被修改。"
-                } finally {
-                    processing = false
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                processingMessage = "处理失败，请重试。原始照片未被修改。"
+            } finally {
+                processing = false
             }
         }
     }

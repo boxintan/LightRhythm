@@ -1,0 +1,461 @@
+package com.example.lightrhythm.camera
+
+import android.Manifest
+import android.app.ActivityManager
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.activity.viewModels
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.example.lightrhythm.ui.theme.LightRhythmTheme
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.hypot
+
+class CurtainCameraActivity : ComponentActivity() {
+    private val captureModel: CurtainCaptureModel by viewModels()
+    private var preview: CurtainPreview? = null
+    private lateinit var session: CurtainCameraSession
+    private var authorized by mutableStateOf(false)
+    private var ready by mutableStateOf(false)
+    private var error by mutableStateOf<String?>(null)
+    private var geometry by mutableStateOf<FrameGeometry?>(null)
+    private var manualRegion by mutableStateOf<CurtainRegion?>(null)
+    private var automaticRegion by mutableStateOf<CurtainRegion?>(null)
+    private var editingRegion by mutableStateOf(false)
+    private var showCorrected by mutableStateOf(true)
+    private var detectionMessage by mutableStateOf(SEARCHING)
+    private var lumaMessage by mutableStateOf<String?>(null)
+    private var colorMessage by mutableStateOf<String?>(null)
+    private var moireMessage by mutableStateOf<String?>(null)
+    private var neutralSource by mutableStateOf(false)
+    private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
+    private val liveAssessment = AtomicReference<LiveAssessment?>()
+    private val engine: CurtainBandingEngine = ProjectionBandingEngine()
+    private var analyzedStream = -1L // Camera worker only
+    private var lastPostedStatus: String? = null
+    private var lastPostedLumaStatus: String? = null
+    private var lastPostedColorStatus: String? = null
+    private var lastPostedMoireStatus: String? = null
+    private var lastPostedRegion: CurtainRegion? = null
+    @Volatile private var cameraActive = false
+    private val permission = registerForActivityResult(RequestPermission()) { granted ->
+        authorized = granted
+        if (granted && cameraActive) openCamera()
+        else if (!granted) error = "请允许使用相机。也可以在系统设置里开启光律的相机权限。"
+    }
+    private val storagePermission = registerForActivityResult(RequestPermission()) { granted ->
+        if (granted) captureModel.save() else captureModel.storagePermissionDenied()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val glVersion = getSystemService(ActivityManager::class.java).deviceConfigurationInfo.reqGlEsVersion
+        if (glVersion >= 0x30000) preview = CurtainPreview(this) {
+            runOnUiThread { error = "无法初始化取景渲染。"; closeCamera() }
+        } else error = "这台设备暂时无法打开实时取景，可以返回相册处理照片。"
+        savedInstanceState?.getFloatArray("curtain")?.takeIf { it.size == 8 }?.let { saved ->
+            manualRegion = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
+        }
+        neutralSource = savedInstanceState?.getBoolean("neutralSource") == true
+        refreshFrameRegion()
+        session = CurtainCameraSession(this, this, frameSettings::get, ::onFrame, { ready = it }, { error = it })
+        setContent {
+            LightRhythmTheme {
+                Scaffold { insets ->
+                    val review = captureModel.review
+                    LaunchedEffect(review) { if (review != null) closeCamera() }
+                    if (review != null) ReviewContent(review, Modifier.padding(insets))
+                    else CameraContent(Modifier.padding(insets))
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        cameraActive = true
+        authorized = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (authorized && captureModel.review == null && !captureModel.takingPhoto) openCamera()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        preview?.onResume()
+    }
+
+    override fun onPause() {
+        preview?.onPause()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        cameraActive = false
+        closeCamera()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        session.close()
+        super.onDestroy()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("neutralSource", neutralSource)
+        manualRegion?.let { region ->
+            outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
+        }
+        super.onSaveInstanceState(outState)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openCamera() {
+        if (preview == null) return
+        error = null
+        refreshFrameRegion()
+        session.start(windowManager.defaultDisplay.rotation,
+            resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
+    }
+
+    private fun closeCamera() {
+        session.stop()
+        refreshFrameRegion()
+        preview?.show(null)
+        geometry = null
+        moireMessage = null
+    }
+
+    private fun onFrame(frame: CameraFrame) {
+        if (!cameraActive || !session.isCurrent(frame)) return
+        val settings = frameSettings.get()
+        val selection = frame.selection ?: return
+        if (selection.revision != settings.revision) return
+        if (selection.streamId != analyzedStream) {
+            engine.reset()
+            analyzedStream = selection.streamId
+            lastPostedStatus = null
+        }
+        val sensorRegion = selection.sensorRegion
+        val analysis = when {
+            settings.editing -> CurtainAnalysis("正在调整修复范围")
+            sensorRegion == null -> CurtainAnalysis(SEARCHING)
+            else -> try {
+                engine.analyze(frame.input(sensorRegion))
+            } catch (_: Exception) {
+                engine.reset()
+                CurtainAnalysis("无法分析当前画面，显示原画面")
+            }
+        }
+        if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) return
+        val now = SystemClock.elapsedRealtimeNanos()
+        val correction = analysis.correction?.takeIf {
+            now - frame.receivedNanos <= PREVIEW_BUDGET_NANOS && it.matches(frame.id, frame.geometry.height)
+        }
+        val evidence = frame.lumaEvidence?.takeIf {
+            it.streamId == selection.streamId && it.timestampNs == frame.timestampNanos
+        }
+        val uprightRegion = sensorRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
+        liveAssessment.set(uprightRegion?.let {
+            LiveAssessment(settings.revision, frame.receivedNanos, frame.geometry.rotation, it,
+                evidence.curtainColorConfirmed(selection.streamId, frame.timestampNanos) || correction != null)
+        })
+        preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default, correction))
+        val message = if (analysis.correction != null && correction == null) "当前帧校正超时，显示原画面" else analysis.message
+        val rolling = frame.rollingEvidence?.takeIf {
+            val observed = it.timestampNs
+            it.streamId == frame.sessionId && observed != null &&
+                frame.timestampNanos - observed in 0..150_000_000L
+        }
+        val luma = evidence.curtainStatus(rolling)
+        val color = evidence.curtainColorStatus()
+        val moire = frame.moireEvidence?.takeIf {
+            it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos
+        }.curtainMoireStatus()
+        if (lastPostedStatus != message || lastPostedRegion != uprightRegion || lastPostedLumaStatus != luma ||
+            lastPostedColorStatus != color || lastPostedMoireStatus != moire) {
+            lastPostedStatus = message
+            lastPostedRegion = uprightRegion
+            lastPostedLumaStatus = luma
+            lastPostedColorStatus = color
+            lastPostedMoireStatus = moire
+            runOnUiThread {
+                if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) {
+                    geometry = frame.geometry
+                    detectionMessage = message
+                    automaticRegion = uprightRegion.takeIf { settings.manualRegion == null }
+                    lumaMessage = luma
+                    colorMessage = color
+                    moireMessage = moire
+                }
+            }
+        }
+    }
+
+    private fun refreshFrameRegion(editing: Boolean = false) {
+        editingRegion = editing
+        detectionMessage = when {
+            editing -> "正在调整修复范围"
+            manualRegion != null -> "正在分析框内画面"
+            else -> SEARCHING
+        }
+        automaticRegion = null
+        val settings = CurtainFrameRequest(frameSettings.get().revision + 1, manualRegion, editing, neutralSource)
+        frameSettings.set(settings)
+        lumaMessage = null
+        colorMessage = null
+        liveAssessment.set(null)
+        preview?.setCorrectionRevision(settings.revision)
+    }
+
+    private fun takePhoto() {
+        val camera = session.capture ?: return
+        val current = geometry ?: return
+        val settings = frameSettings.get()
+        if (settings.editing || !captureModel.beginCapture()) return
+        val assessment = liveAssessment.get()?.takeIf {
+            it.revision == settings.revision && it.rotation == current.rotation &&
+                SystemClock.elapsedRealtimeNanos() - it.receivedNanos <= CAPTURE_REGION_MAX_AGE_NANOS
+        }
+        val selectedRegion = settings.manualRegion ?: assessment?.uprightRegion
+        val folder = File(filesDir, "camera-originals")
+        if (!folder.isDirectory && !folder.mkdirs()) {
+            captureModel.captureFailed()
+            return
+        }
+        val file = File(folder, "LightRhythm_" + UUID.randomUUID() + ".jpg")
+        try {
+            camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
+                ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        captureModel.process(file, selectedRegion, current.rotation,
+                            assessment?.hasColorEvidence == true, settings.manualRegion == null)
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        file.delete()
+                        captureModel.captureFailed()
+                        if (cameraActive && session.capture == null && !isDestroyed) openCamera()
+                    }
+                })
+        } catch (_: Exception) {
+            file.delete()
+            captureModel.captureFailed()
+        }
+    }
+
+    @Composable
+    private fun CameraContent(modifier: Modifier) {
+        Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = ::finish) { Text("返回") }
+                Text("实时拍摄", style = MaterialTheme.typography.titleLarge)
+            }
+            if (!authorized) {
+                Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("允许使用相机") }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            captureModel.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (authorized && error != null && preview != null) {
+                OutlinedButton(onClick = ::openCamera) { Text("重新打开相机") }
+            }
+            Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black), contentAlignment = Alignment.Center) {
+                preview?.let { surface ->
+                    AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
+                }
+                val selected = manualRegion ?: automaticRegion
+                val size = geometry
+                if (size != null && selected != null) {
+                    CurtainOverlay(
+                        size, selected, draggable = manualRegion != null,
+                        onAdjustmentStart = {
+                            if (captureModel.takingPhoto) false
+                            else {
+                                refreshFrameRegion(editing = true)
+                                true
+                            }
+                        },
+                        onRegion = { manualRegion = it },
+                        onAdjustmentEnd = { refreshFrameRegion() },
+                    )
+                }
+                if (authorized && !ready && error == null) CircularProgressIndicator()
+            }
+            if (geometry != null) {
+                Text("彩色修复 · " + detectionMessage)
+                lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
+                colorMessage?.let { Text("彩色检测 · " + it, style = MaterialTheme.typography.bodySmall) }
+                moireMessage?.let { Text("原图摩尔纹 · " + it, style = MaterialTheme.typography.bodySmall) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = neutralSource, modifier = Modifier.semantics {
+                        contentDescription = "确认原画面为白色或灰色"
+                    }, onCheckedChange = {
+                        neutralSource = it
+                        refreshFrameRegion(editingRegion)
+                    })
+                    Text("原画面应为白色或灰色")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = ::takePhoto, enabled = ready && !editingRegion && !captureModel.takingPhoto) {
+                        Text(if (captureModel.takingPhoto) "正在处理…" else "拍照")
+                    }
+                    Switch(checked = showCorrected, onCheckedChange = {
+                        showCorrected = it
+                        preview?.showCorrection(it)
+                    })
+                    Text(if (showCorrected) "实时修复" else "原画面")
+                }
+                TextButton(
+                    enabled = !captureModel.takingPhoto && !editingRegion,
+                    onClick = {
+                        manualRegion = if (manualRegion == null) automaticRegion ?: CurtainRegion.Default else null
+                        refreshFrameRegion()
+                    },
+                ) {
+                    Text(if (manualRegion == null) "手动调框" else "恢复自动定位")
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ReviewContent(review: CurtainStill, modifier: Modifier) {
+        var original by remember(review) { mutableStateOf(review.repaired == null) }
+        Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = !captureModel.saving, onClick = {
+                    captureModel.resumeCamera()
+                    if (cameraActive && authorized) openCamera()
+                }) { Text("继续拍摄") }
+                Text("拍摄结果", style = MaterialTheme.typography.titleLarge)
+            }
+            val image = if (original) review.original else review.repaired ?: review.original
+            Image(image.asImageBitmap(), if (original) "拍摄原图" else "拍摄修复图",
+                Modifier.fillMaxWidth().weight(1f), contentScale = ContentScale.Fit)
+            Text(review.message)
+            if (review.repaired != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(selected = original, onClick = { original = true }, label = { Text("原图") })
+                    FilterChip(selected = !original, onClick = { original = false }, label = { Text("修复图") })
+                    Button(enabled = !captureModel.saving, onClick = ::savePreview) {
+                        Text(if (captureModel.saving) "正在保存…" else "保存修复副本")
+                    }
+                }
+            }
+            captureModel.message?.let { Text(it) }
+        }
+    }
+
+    private fun savePreview() {
+        if (Build.VERSION.SDK_INT <= 28 && ContextCompat.checkSelfPermission(this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else captureModel.save()
+    }
+}
+
+private const val SEARCHING = "正在定位幕布，请将幕布四边纳入画面"
+private const val CAPTURE_REGION_MAX_AGE_NANOS = 300_000_000L
+
+private data class LiveAssessment(
+    val revision: Long,
+    val receivedNanos: Long,
+    val rotation: Int,
+    val uprightRegion: CurtainRegion,
+    val hasColorEvidence: Boolean,
+)
+
+private fun CameraFrame.input(region: CurtainRegion) =
+    CurtainFrameInput(id, timestampNanos, geometry, region) { row, pixels ->
+        bitmap.getPixels(pixels, 0, geometry.width, 0, row, geometry.width, 1)
+    }
+
+@Composable
+private fun CurtainOverlay(
+    geometry: FrameGeometry,
+    region: CurtainRegion,
+    draggable: Boolean,
+    onAdjustmentStart: () -> Boolean,
+    onRegion: (CurtainRegion) -> Unit,
+    onAdjustmentEnd: () -> Unit,
+) {
+    val latestRegion by rememberUpdatedState(region)
+    val outline = MaterialTheme.colorScheme.primaryContainer
+    Canvas(
+        Modifier.fillMaxSize().semantics {
+            contentDescription = if (draggable) "可拖动四角的幕布框" else "自动定位的幕布"
+        }
+            .pointerInput(geometry, draggable) {
+                if (!draggable) return@pointerInput
+                var selected = -1
+                val area = FitArea.of(size.width, size.height, geometry)
+                fun finishAdjustment() {
+                    if (selected >= 0) onAdjustmentEnd()
+                    selected = -1
+                }
+                detectDragGestures(
+                    onDragStart = { position ->
+                        val distances = latestRegion.corners.map {
+                            val point = area.toView(it)
+                            hypot(position.x - point.x, position.y - point.y)
+                        }
+                        selected = distances.indices.minBy { distances[it] }
+                            .takeIf { distances[it] <= 32.dp.toPx() } ?: -1
+                        if (selected >= 0 && !onAdjustmentStart()) selected = -1
+                    },
+                    onDragEnd = ::finishAdjustment,
+                    onDragCancel = ::finishAdjustment,
+                ) { change, _ ->
+                    if (selected >= 0) {
+                        change.consume()
+                        onRegion(latestRegion.moveCorner(selected, area.fromView(change.position.x, change.position.y)))
+                    }
+                }
+            },
+    ) {
+        val area = FitArea.of(size.width.toInt(), size.height.toInt(), geometry)
+        val points = region.corners.map(area::toView)
+        val path = Path().apply {
+            moveTo(points[0].x, points[0].y)
+            points.drop(1).forEach { lineTo(it.x, it.y) }
+            close()
+        }
+        drawPath(path, Color.Black.copy(alpha = .65f), style = Stroke(5.dp.toPx()))
+        drawPath(path, outline, style = Stroke(2.dp.toPx()))
+        if (draggable) points.forEach {
+            val center = Offset(it.x, it.y)
+            drawCircle(Color.Black, 9.dp.toPx(), center)
+            drawCircle(outline, 7.dp.toPx(), center)
+        }
+    }
+}

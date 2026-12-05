@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -27,6 +29,20 @@ android {
         val updateUrl = providers.gradleProperty("updateMetadataUrl").orNull ?: defaultUpdateUrl
         require(updateUrl.startsWith("https://") && updateUrl.none { it == '"' || it == '\\' || it.isWhitespace() })
         buildConfigField("String", "UPDATE_METADATA_URL", "\"$updateUrl\"")
+
+        // Temporary cloud repair (preliminary round). The values live in local.properties,
+        // which is git-ignored, so no key is ever committed. Blank values leave the remote
+        // module disabled and the local algorithms keep running.
+        val localProperties = Properties().apply {
+            val file = rootProject.file("local.properties")
+            if (file.exists()) file.inputStream().use { load(it) }
+        }
+        fun localValue(key: String): String =
+            (localProperties.getProperty(key) ?: "").replace("\"", "").replace("\\", "").trim()
+        buildConfigField("String", "REMOTE_REPAIR_BASE_URL", "\"${localValue("remoteRepairBaseUrl")}\"")
+        buildConfigField("String", "REMOTE_REPAIR_API_KEY", "\"${localValue("remoteRepairApiKey")}\"")
+        buildConfigField("String", "REMOTE_REPAIR_MODEL", "\"${localValue("remoteRepairModel")}\"")
+        buildConfigField("String", "REMOTE_REPAIR_PROVIDER", "\"${localValue("remoteRepairProvider")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -74,6 +90,8 @@ android {
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
