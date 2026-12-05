@@ -49,20 +49,20 @@ class CurtainCameraActivity : ComponentActivity() {
     private var ready by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
     private var geometry by mutableStateOf<FrameGeometry?>(null)
-    private var region by mutableStateOf(CurtainRegion.Default)
-    private var confirmed by mutableStateOf(false)
+    private var manualRegion by mutableStateOf<CurtainRegion?>(null)
+    private var automaticRegion by mutableStateOf<CurtainRegion?>(null)
+    private var editingRegion by mutableStateOf(false)
     private var showCorrected by mutableStateOf(true)
-    private var detectionMessage by mutableStateOf("请先框选并确认幕布")
+    private var detectionMessage by mutableStateOf(SEARCHING)
     private var lumaMessage by mutableStateOf<String?>(null)
-    private val frameSettings = AtomicReference(FrameSettings(0, CurtainRegion.Default, false))
+    private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
     private val liveAssessment = AtomicReference<LiveAssessment?>()
     private val engine: CurtainBandingEngine = ProjectionBandingEngine()
-    private var analyzedRevision = -1L // Camera worker only
-    private var analyzedGeometry: FrameGeometry? = null
+    private var analyzedStream = -1L // Camera worker only
     private var lastPostedStatus: String? = null
     private var lastPostedLumaStatus: String? = null
+    private var lastPostedRegion: CurtainRegion? = null
     @Volatile private var cameraActive = false
-    @Volatile private var previousGeometry: FrameGeometry? = null
     private val permission = registerForActivityResult(RequestPermission()) { granted ->
         authorized = granted
         if (granted && cameraActive) openCamera()
@@ -80,12 +80,10 @@ class CurtainCameraActivity : ComponentActivity() {
             runOnUiThread { error = "无法初始化取景渲染。"; closeCamera() }
         } else error = "这台设备暂时无法打开实时取景，可以返回相册处理照片。"
         savedInstanceState?.getFloatArray("curtain")?.takeIf { it.size == 8 }?.let { saved ->
-            region = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
+            manualRegion = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
         }
-        confirmed = savedInstanceState?.getBoolean("confirmed") == true &&
-            savedInstanceState.getInt("orientation") == resources.configuration.orientation
-        updateRegion(region, confirmed)
-        session = CurtainCameraSession(this, this, ::lumaRequest, ::onFrame, { ready = it }, { error = it })
+        refreshFrameRegion()
+        session = CurtainCameraSession(this, this, frameSettings::get, ::onFrame, { ready = it }, { error = it })
         setContent {
             LightRhythmTheme {
                 Scaffold { insets ->
@@ -128,9 +126,9 @@ class CurtainCameraActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
-        outState.putBoolean("confirmed", confirmed)
-        outState.putInt("orientation", resources.configuration.orientation)
+        manualRegion?.let { region ->
+            outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
+        }
         super.onSaveInstanceState(outState)
     }
 
@@ -138,91 +136,93 @@ class CurtainCameraActivity : ComponentActivity() {
     private fun openCamera() {
         if (preview == null) return
         error = null
-        updateRegion(region, confirmed)
+        refreshFrameRegion()
         session.start(windowManager.defaultDisplay.rotation,
             resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
     }
 
     private fun closeCamera() {
         session.stop()
-        updateRegion(region, confirmed)
+        refreshFrameRegion()
         preview?.show(null)
-        previousGeometry = null
         geometry = null
     }
 
     private fun onFrame(frame: CameraFrame) {
         if (!cameraActive || !session.isCurrent(frame)) return
         val settings = frameSettings.get()
-        if (settings.revision != analyzedRevision || analyzedGeometry != frame.geometry) {
+        val selection = frame.selection ?: return
+        if (selection.revision != settings.revision) return
+        if (selection.streamId != analyzedStream) {
             engine.reset()
-            analyzedRevision = settings.revision
-            analyzedGeometry = frame.geometry
+            analyzedStream = selection.streamId
             lastPostedStatus = null
-            lastPostedLumaStatus = null
-            liveAssessment.set(null)
         }
-        val sensorRegion = settings.region.inSensorCoordinates(frame.geometry.rotation)
-        val analysis = if (!settings.confirmed) CurtainAnalysis("请先框选并确认幕布")
-        else try {
-            engine.analyze(frame.input(sensorRegion))
-        } catch (_: Exception) {
-            engine.reset()
-            CurtainAnalysis("无法分析当前画面，显示原画面")
+        val sensorRegion = selection.sensorRegion
+        val analysis = when {
+            settings.editing -> CurtainAnalysis("正在调整修复范围")
+            sensorRegion == null -> CurtainAnalysis(SEARCHING)
+            else -> try {
+                engine.analyze(frame.input(sensorRegion))
+            } catch (_: Exception) {
+                engine.reset()
+                CurtainAnalysis("无法分析当前画面，显示原画面")
+            }
         }
         if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) return
         val now = SystemClock.elapsedRealtimeNanos()
         val correction = analysis.correction?.takeIf {
             now - frame.receivedNanos <= PREVIEW_BUDGET_NANOS && it.matches(frame.id, frame.geometry.height)
         }
-        if (correction != null) liveAssessment.set(LiveAssessment(settings.revision, now))
-        else liveAssessment.set(null)
-        preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion, correction))
+        val uprightRegion = sensorRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
+        liveAssessment.set(uprightRegion?.let {
+            LiveAssessment(settings.revision, frame.receivedNanos, frame.geometry.rotation, it, correction != null)
+        })
+        preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default, correction))
         val message = if (analysis.correction != null && correction == null) "当前帧校正超时，显示原画面" else analysis.message
-        if (lastPostedStatus != message) {
+        val luma = frame.lumaEvidence?.takeIf {
+            it.streamId == selection.streamId && it.timestampNs == frame.timestampNanos
+        }.curtainStatus()
+        if (lastPostedStatus != message || lastPostedRegion != uprightRegion || lastPostedLumaStatus != luma) {
             lastPostedStatus = message
-            runOnUiThread {
-                if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) detectionMessage = message
-            }
-        }
-        val luma = if (settings.confirmed) frame.lumaEvidence?.takeIf {
-            it.streamId == settings.revision && it.timestampNs == frame.timestampNanos
-        }.curtainStatus() else null
-        if (lastPostedLumaStatus != luma) {
+            lastPostedRegion = uprightRegion
             lastPostedLumaStatus = luma
             runOnUiThread {
-                if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) lumaMessage = luma
+                if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) {
+                    geometry = frame.geometry
+                    detectionMessage = message
+                    automaticRegion = uprightRegion.takeIf { settings.manualRegion == null }
+                    lumaMessage = luma
+                }
             }
-        }
-        if (previousGeometry != frame.geometry) {
-            previousGeometry = frame.geometry
-            runOnUiThread { if (cameraActive && session.isCurrent(frame)) geometry = frame.geometry }
         }
     }
 
-    private fun updateRegion(next: CurtainRegion, apply: Boolean) {
-        if (next != region || apply != confirmed) detectionMessage = if (apply) "正在确认色带" else "请先框选并确认幕布"
-        region = next
-        confirmed = apply
-        val settings = FrameSettings(frameSettings.get().revision + 1, next, apply)
+    private fun refreshFrameRegion(editing: Boolean = false) {
+        editingRegion = editing
+        detectionMessage = when {
+            editing -> "正在调整修复范围"
+            manualRegion != null -> "正在分析框内画面"
+            else -> SEARCHING
+        }
+        automaticRegion = null
+        val settings = CurtainFrameRequest(frameSettings.get().revision + 1, manualRegion, editing)
         frameSettings.set(settings)
         lumaMessage = null
         liveAssessment.set(null)
         preview?.setCorrectionRevision(settings.revision)
     }
 
-    private fun lumaRequest(): CurtainLumaRequest? = frameSettings.get().let {
-        if (it.confirmed) CurtainLumaRequest(it.revision, it.region) else null
-    }
-
     private fun takePhoto() {
         val camera = session.capture ?: return
         val current = geometry ?: return
         val settings = frameSettings.get()
-        if (!settings.confirmed || !captureModel.beginCapture()) return
-        val assessment = liveAssessment.get()
-        val verified = assessment?.revision == settings.revision &&
-            SystemClock.elapsedRealtimeNanos() - assessment.verifiedNanos <= 750_000_000L
+        if (settings.editing || !captureModel.beginCapture()) return
+        val assessment = liveAssessment.get()?.takeIf {
+            it.revision == settings.revision && it.rotation == current.rotation &&
+                SystemClock.elapsedRealtimeNanos() - it.receivedNanos <= CAPTURE_REGION_MAX_AGE_NANOS
+        }
+        val selectedRegion = settings.manualRegion ?: assessment?.uprightRegion
         val folder = File(filesDir, "camera-originals")
         if (!folder.isDirectory && !folder.mkdirs()) {
             captureModel.captureFailed()
@@ -233,7 +233,8 @@ class CurtainCameraActivity : ComponentActivity() {
             camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
                 ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                        captureModel.process(file, settings.region, current.rotation, verified)
+                        captureModel.process(file, selectedRegion, current.rotation,
+                            assessment?.hasColorEvidence == true, settings.manualRegion == null)
                     }
 
                     override fun onError(exception: ImageCaptureException) {
@@ -267,8 +268,21 @@ class CurtainCameraActivity : ComponentActivity() {
                 preview?.let { surface ->
                     AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
                 }
-                geometry?.let { size ->
-                    CurtainOverlay(size, region) { if (!captureModel.takingPhoto) updateRegion(it, false) }
+                val selected = manualRegion ?: automaticRegion
+                val size = geometry
+                if (size != null && selected != null) {
+                    CurtainOverlay(
+                        size, selected, draggable = manualRegion != null,
+                        onAdjustmentStart = {
+                            if (captureModel.takingPhoto) false
+                            else {
+                                refreshFrameRegion(editing = true)
+                                true
+                            }
+                        },
+                        onRegion = { manualRegion = it },
+                        onAdjustmentEnd = { refreshFrameRegion() },
+                    )
                 }
                 if (authorized && !ready && error == null) CircularProgressIndicator()
             }
@@ -276,8 +290,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 Text("彩色修复 · " + detectionMessage)
                 lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (!confirmed) Button(onClick = { updateRegion(region, true) }) { Text("确认幕布") }
-                    else Button(onClick = ::takePhoto, enabled = ready && !captureModel.takingPhoto) {
+                    Button(onClick = ::takePhoto, enabled = ready && !editingRegion && !captureModel.takingPhoto) {
                         Text(if (captureModel.takingPhoto) "正在处理…" else "拍照")
                     }
                     Switch(checked = showCorrected, onCheckedChange = {
@@ -286,7 +299,15 @@ class CurtainCameraActivity : ComponentActivity() {
                     })
                     Text(if (showCorrected) "实时修复" else "原画面")
                 }
-                if (!confirmed) Text("拖动四角，让幕布框避开人物和边缘。")
+                TextButton(
+                    enabled = !captureModel.takingPhoto && !editingRegion,
+                    onClick = {
+                        manualRegion = if (manualRegion == null) automaticRegion ?: CurtainRegion.Default else null
+                        refreshFrameRegion()
+                    },
+                ) {
+                    Text(if (manualRegion == null) "手动调框" else "恢复自动定位")
+                }
             }
         }
     }
@@ -327,8 +348,16 @@ class CurtainCameraActivity : ComponentActivity() {
     }
 }
 
-private data class FrameSettings(val revision: Long, val region: CurtainRegion, val confirmed: Boolean)
-private data class LiveAssessment(val revision: Long, val verifiedNanos: Long)
+private const val SEARCHING = "正在定位幕布，请将幕布四边纳入画面"
+private const val CAPTURE_REGION_MAX_AGE_NANOS = 300_000_000L
+
+private data class LiveAssessment(
+    val revision: Long,
+    val receivedNanos: Long,
+    val rotation: Int,
+    val uprightRegion: CurtainRegion,
+    val hasColorEvidence: Boolean,
+)
 
 private fun CameraFrame.input(region: CurtainRegion) =
     CurtainFrameInput(id, timestampNanos, geometry, region) { row, pixels ->
@@ -336,14 +365,28 @@ private fun CameraFrame.input(region: CurtainRegion) =
     }
 
 @Composable
-private fun CurtainOverlay(geometry: FrameGeometry, region: CurtainRegion, onRegion: (CurtainRegion) -> Unit) {
+private fun CurtainOverlay(
+    geometry: FrameGeometry,
+    region: CurtainRegion,
+    draggable: Boolean,
+    onAdjustmentStart: () -> Boolean,
+    onRegion: (CurtainRegion) -> Unit,
+    onAdjustmentEnd: () -> Unit,
+) {
     val latestRegion by rememberUpdatedState(region)
     val outline = MaterialTheme.colorScheme.primaryContainer
     Canvas(
-        Modifier.fillMaxSize().semantics { contentDescription = "可拖动四角的幕布框" }
-            .pointerInput(geometry) {
+        Modifier.fillMaxSize().semantics {
+            contentDescription = if (draggable) "可拖动四角的幕布框" else "自动定位的幕布"
+        }
+            .pointerInput(geometry, draggable) {
+                if (!draggable) return@pointerInput
                 var selected = -1
                 val area = FitArea.of(size.width, size.height, geometry)
+                fun finishAdjustment() {
+                    if (selected >= 0) onAdjustmentEnd()
+                    selected = -1
+                }
                 detectDragGestures(
                     onDragStart = { position ->
                         val distances = latestRegion.corners.map {
@@ -352,7 +395,10 @@ private fun CurtainOverlay(geometry: FrameGeometry, region: CurtainRegion, onReg
                         }
                         selected = distances.indices.minBy { distances[it] }
                             .takeIf { distances[it] <= 32.dp.toPx() } ?: -1
+                        if (selected >= 0 && !onAdjustmentStart()) selected = -1
                     },
+                    onDragEnd = ::finishAdjustment,
+                    onDragCancel = ::finishAdjustment,
                 ) { change, _ ->
                     if (selected >= 0) {
                         change.consume()
@@ -370,9 +416,10 @@ private fun CurtainOverlay(geometry: FrameGeometry, region: CurtainRegion, onReg
         }
         drawPath(path, Color.Black.copy(alpha = .65f), style = Stroke(5.dp.toPx()))
         drawPath(path, outline, style = Stroke(2.dp.toPx()))
-        points.forEach {
-            drawCircle(Color.Black, 9.dp.toPx(), Offset(it.x, it.y))
-            drawCircle(outline, 7.dp.toPx(), Offset(it.x, it.y))
+        if (draggable) points.forEach {
+            val center = Offset(it.x, it.y)
+            drawCircle(Color.Black, 9.dp.toPx(), center)
+            drawCircle(outline, 7.dp.toPx(), center)
         }
     }
 }

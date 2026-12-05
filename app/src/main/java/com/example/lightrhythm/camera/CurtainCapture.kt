@@ -43,7 +43,7 @@ internal class CurtainCaptureModel(application: Application) : AndroidViewModel(
         message = "拍照失败，请重试。"
     }
 
-    fun process(file: File, selectedRegion: CurtainRegion, rotation: Int, liveEvidence: Boolean) {
+    fun process(file: File, selectedRegion: CurtainRegion?, rotation: Int, liveEvidence: Boolean, automatic: Boolean) {
         viewModelScope.launch {
             try {
                 val context = getApplication<Application>()
@@ -57,7 +57,7 @@ internal class CurtainCaptureModel(application: Application) : AndroidViewModel(
                     }
                 }
                 review = withContext(Dispatchers.Default) {
-                    assessStill(original, selectedRegion, rotation, liveEvidence)
+                    assessStill(original, selectedRegion, rotation, liveEvidence, automatic)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -100,11 +100,16 @@ internal class CurtainCaptureModel(application: Application) : AndroidViewModel(
 }
 
 private fun assessStill(
-    original: Bitmap, selectedRegion: CurtainRegion, rotation: Int, liveEvidence: Boolean,
+    original: Bitmap, selectedRegion: CurtainRegion?, rotation: Int, liveEvidence: Boolean, automatic: Boolean,
 ): CurtainStill {
+    if (selectedRegion == null) return CurtainStill(original, null, "取景时未定位到幕布，已保留原始照片。")
     val sensor = original.rotated(-rotation)
-    val sensorRegion = selectedRegion.inSensorCoordinates(rotation)
     try {
+        val previewRegion = selectedRegion.inSensorCoordinates(rotation)
+        val sensorRegion = if (automatic) {
+            CurtainLocator.locate(sensor)?.takeIf { it.isNear(previewRegion) }
+                ?: return CurtainStill(original, null, "拍下的照片中无法确认同一幕布，已保留原始照片。")
+        } else previewRegion
         val geometry = FrameGeometry(sensor.width, sensor.height, rotation)
         val input = CurtainFrameInput(1, 0, geometry, sensorRegion) { y, row ->
             sensor.getPixels(row, 0, geometry.width, 0, y, geometry.width, 1)

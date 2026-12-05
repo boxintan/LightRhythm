@@ -11,8 +11,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-internal data class CurtainLumaRequest(val revision: Long, val region: CurtainRegion)
-
 /** Only called on the analyzer thread while CameraX owns the Y plane. */
 internal class CurtainLumaProbe {
     private val detector = RealtimeBandingDetector()

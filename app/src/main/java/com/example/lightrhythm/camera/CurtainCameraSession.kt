@@ -34,12 +34,16 @@ internal data class CameraFrame(
     val bitmap: Bitmap,
     val geometry: FrameGeometry,
     val lumaEvidence: RealtimeDetectionResult? = null,
+    val selection: CurtainFrameSelection? = null,
 )
+
+internal data class CurtainFrameRequest(val revision: Long, val manualRegion: CurtainRegion?, val editing: Boolean = false)
+internal data class CurtainFrameSelection(val revision: Long, val streamId: Long, val sensorRegion: CurtainRegion?)
 
 internal class CurtainCameraSession(
     private val context: Context,
     private val owner: LifecycleOwner,
-    private val lumaRequest: () -> CurtainLumaRequest?,
+    private val regionRequest: () -> CurtainFrameRequest,
     private val onFrame: (CameraFrame) -> Unit,
     private val onReady: (Boolean) -> Unit,
     private val onError: (String) -> Unit,
@@ -49,6 +53,9 @@ internal class CurtainCameraSession(
     private val epoch = AtomicLong()
     private val frameIds = AtomicLong()
     private val lumaProbe = CurtainLumaProbe()
+    private val regionTracker = CurtainRegionTracker()
+    private var trackedRevision = -1L
+    private var trackedGeometry: FrameGeometry? = null
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
     var capture: ImageCapture? = null
@@ -99,10 +106,12 @@ internal class CurtainCameraSession(
             val crop = Rect(image.cropRect)
             val rotation = image.imageInfo.rotationDegrees
             val timestamp = image.imageInfo.timestamp
-            val luminance = readLuma(image, crop, rotation, timestamp)
             val bitmap = boundPreview(image.toBitmap(), crop)
-            CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap,
-                FrameGeometry(bitmap.width, bitmap.height, rotation), luminance)
+            val geometry = FrameGeometry(bitmap.width, bitmap.height, rotation)
+            val settings = regionRequest()
+            val selection = selectRegion(settings, bitmap, geometry)
+            val luminance = readLuma(image, crop, timestamp, selection)
+            CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry, luminance, selection)
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")
@@ -114,15 +123,32 @@ internal class CurtainCameraSession(
         if (request == epoch.get()) onFrame(frame)
     }
 
-    private fun readLuma(image: ImageProxy, crop: Rect, rotation: Int, timestamp: Long): RealtimeDetectionResult? {
-        val settings = lumaRequest() ?: return null
+    private fun selectRegion(
+        settings: CurtainFrameRequest, bitmap: Bitmap, geometry: FrameGeometry,
+    ): CurtainFrameSelection {
+        if (trackedRevision != settings.revision || trackedGeometry != geometry) {
+            regionTracker.reset()
+            trackedRevision = settings.revision
+            trackedGeometry = geometry
+        }
+        val region = when {
+            settings.editing -> null
+            settings.manualRegion != null -> settings.manualRegion.inSensorCoordinates(geometry.rotation)
+            else -> regionTracker.update(CurtainLocator.locate(bitmap))
+        }
+        return CurtainFrameSelection(settings.revision, regionTracker.streamId, region)
+    }
+
+    private fun readLuma(
+        image: ImageProxy, crop: Rect, timestamp: Long, selection: CurtainFrameSelection,
+    ): RealtimeDetectionResult? {
+        val region = selection.sensorRegion ?: return null
         if (image.format != ImageFormat.YUV_420_888) return null
         val plane = image.planes.firstOrNull() ?: return null
         val input = LumaFrame(timestamp, image.width, image.height, plane.buffer.duplicate(),
-            plane.rowStride, plane.pixelStride, streamId = settings.revision)
+            plane.rowStride, plane.pixelStride, streamId = selection.streamId)
         return try {
-            lumaProbe.analyze(input, FrameRegion(crop.left, crop.top, crop.right, crop.bottom),
-                settings.region.inSensorCoordinates(rotation))
+            lumaProbe.analyze(input, FrameRegion(crop.left, crop.top, crop.right, crop.bottom), region)
         } catch (_: IllegalArgumentException) {
             null
         }
