@@ -11,6 +11,7 @@ import kotlin.math.*
  */
 class RealtimeBandingDetector(val config: RealtimeDetectionConfig = RealtimeDetectionConfig()) {
     private val colorDetector = RealtimeColorBanding(config)
+    private val rollingDetector = RealtimeRollingLuma(config.axis)
     private data class Geometry(val width: Int, val height: Int, val region: FrameRegion, val stream: Long)
     private data class PhaseSample(val phase: Double)
     private data class Fit(val cosine: Double, val sine: Double, val explained: Double) {
@@ -35,6 +36,7 @@ class RealtimeBandingDetector(val config: RealtimeDetectionConfig = RealtimeDete
     /** Use on explicit source changes; streamId changes also reset automatically. */
     fun reset() {
         colorDetector.reset()
+        rollingDetector.reset()
         clearTrack()
         geometry = null
         lastTimestamp = null
@@ -47,18 +49,22 @@ class RealtimeBandingDetector(val config: RealtimeDetectionConfig = RealtimeDete
         validateRealtimeFrame(frame)
         val luminance = analyzeLuminance(frame)
         if (luminance.status == RealtimeDetectionStatus.STALE_FRAME) {
-            return luminance.copy(color = RealtimeColorResult(RealtimeColorStatus.STALE_FRAME))
+            return luminance.copy(color = RealtimeColorResult(RealtimeColorStatus.STALE_FRAME),
+                rollingLuma = RollingLumaEvidence(RollingLumaStatus.STALE_FRAME))
         }
         val resetColor = luminance.resetReason in setOf(RealtimeResetReason.START,
             RealtimeResetReason.MANUAL, RealtimeResetReason.GEOMETRY_OR_STREAM_CHANGED,
             RealtimeResetReason.FRAME_GAP, RealtimeResetReason.SCENE_OR_EXPOSURE_CHANGED)
         val color = colorDetector.analyze(frame, resetColor)
+        val rolling = if (config.enableRollingLuma) rollingDetector.analyze(frame) else
+            RollingLumaEvidence(RollingLumaStatus.INSUFFICIENT_DATA)
+        val lumaStatus = if (rolling.isSuspected) RealtimeDetectionStatus.SUSPECTED_ROLLING_LUMA else luminance.status
         val status = when {
             color.isSuspected -> RealtimeDetectionStatus.SUSPECTED_BROAD_COLOR_BAND
-            color.bands.isNotEmpty() && !luminance.isSuspected -> RealtimeDetectionStatus.SPATIAL_COLOR_PATTERN
-            else -> luminance.status
+            color.bands.isNotEmpty() && !luminance.isSuspected && !rolling.isSuspected -> RealtimeDetectionStatus.SPATIAL_COLOR_PATTERN
+            else -> lumaStatus
         }
-        return luminance.copy(status = status, color = color, luminanceStatus = luminance.status)
+        return luminance.copy(status = status, color = color, luminanceStatus = lumaStatus, rollingLuma = rolling)
     }
 
     private fun analyzeLuminance(frame: LumaFrame): RealtimeDetectionResult {

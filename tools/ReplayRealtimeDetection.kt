@@ -33,7 +33,7 @@ fun main(args: Array<String>) {
     var firstTimestamp: Long? = null
     var lastTimestamp = 0L
     File(output, "frames.csv").bufferedWriter().use { report ->
-        report.appendLine("run,index,timestampNs,timeSeconds,status,isSuspected,periodPixels,phaseRadians,amplitudeLuma,residualRmsLuma,autocorrelation,explainedFraction,regionSupport,spatialScore,temporalStatus,historyFrames,phaseTravelCycles,phaseChangingSteps,sceneDifference,searchMode,resetReason,elapsedMs,luminanceStatus,colorStatus,colorAxis,colorChannel,chromaSpread,colorRegionSupport,colorValidBinFraction,colorHistory,neutralBackground")
+        report.appendLine("run,index,timestampNs,timeSeconds,status,isSuspected,periodPixels,phaseRadians,amplitudeLuma,residualRmsLuma,autocorrelation,explainedFraction,regionSupport,spatialScore,temporalStatus,historyFrames,phaseTravelCycles,phaseChangingSteps,sceneDifference,searchMode,resetReason,elapsedMs,luminanceStatus,colorStatus,colorAxis,colorChannel,chromaSpread,colorRegionSupport,colorValidBinFraction,colorHistory,neutralBackground,rollingStatus,rollingCycles,rollingAmplitudeRelative,rollingStrips,textureCorrelation,contentShiftBins,rollingHistoryScans,rollingPhaseTravelCycles,rollingDidScan,rollingTimestampNs")
         manifest.bufferedReader().use { input ->
             val header = input.readLine()
             val hasColor = header == "index\ttimestampNs\twidth\theight\tfile\tuFile\tvFile\tmatrix\trange"
@@ -83,7 +83,12 @@ fun main(args: Array<String>) {
                             t.phaseChangingSteps, t.sceneDifference, result.searchMode, result.resetReason,
                             elapsed, result.luminanceStatus, result.color.status, band?.axis, band?.channel,
                             band?.chromaSpread, band?.regionSupport, band?.validBinFraction,
-                            result.color.historyFrames, result.color.neutralBackgroundConfirmed)
+                            result.color.historyFrames, result.color.neutralBackgroundConfirmed,
+                            result.rollingLuma.status, result.rollingLuma.cyclesPerRegion,
+                            result.rollingLuma.differentialAmplitudeRelative, result.rollingLuma.supportingStrips,
+                            result.rollingLuma.textureCorrelation, result.rollingLuma.contentShiftBins,
+                            result.rollingLuma.historyScans, result.rollingLuma.phaseTravelCycles,
+                            result.rollingLuma.didScan, result.rollingLuma.timestampNs)
                             .joinToString(",") { it?.toString() ?: "" })
                     }
                     count++

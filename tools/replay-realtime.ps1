@@ -25,7 +25,7 @@ $runtimeClasspath = @($stdlib, $annotations) -join ';'
 $output = Join-Path $repositoryRoot ('build\realtime-replay\' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $mainPackage = Join-Path $repositoryRoot 'app\src\main\java\com\example\lightrhythm'
-$sources = @('BandingAnalysis.kt', 'PeriodSearch.kt', 'RealtimeFrameProfiles.kt', 'RealtimeBandingDetector.kt', 'RealtimeColorBanding.kt') |
+$sources = @('BandingAnalysis.kt', 'PeriodSearch.kt', 'RealtimeFrameProfiles.kt', 'RealtimeBandingDetector.kt', 'RealtimeColorBanding.kt', 'RealtimeRollingLuma.kt') |
     ForEach-Object { Join-Path (Join-Path $mainPackage 'detection') $_ }
 $sources += Get-ChildItem -LiteralPath (Join-Path $mainPackage 'model') -File -Filter '*.kt' | Select-Object -ExpandProperty FullName
 $sources += Join-Path $PSScriptRoot 'ReplayRealtimeDetection.kt'
