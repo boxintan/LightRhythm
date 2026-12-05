@@ -9,7 +9,6 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.viewModels
 import androidx.camera.core.ImageCapture
@@ -19,10 +18,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -35,7 +38,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.example.lightrhythm.rhythmBackground
 import com.example.lightrhythm.ui.theme.LightRhythmTheme
+import com.example.lightrhythm.ui.theme.RhythmPalette as Palette
+import com.example.lightrhythm.ui.theme.enableRhythmEdgeToEdge
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
@@ -79,7 +85,7 @@ class CurtainCameraActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableRhythmEdgeToEdge()
         val glVersion = getSystemService(ActivityManager::class.java).deviceConfigurationInfo.reqGlEsVersion
         if (glVersion >= 0x30000) preview = CurtainPreview(this) {
             runOnUiThread { error = "无法初始化取景渲染。"; closeCamera() }
@@ -276,11 +282,67 @@ class CurtainCameraActivity : ComponentActivity() {
 
     @Composable
     private fun CameraContent(modifier: Modifier) {
-        Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier.fillMaxSize().rhythmBackground().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = ::finish) { Text("返回") }
-                Text("实时拍摄", style = MaterialTheme.typography.titleLarge)
+                Text("实时修复", style = MaterialTheme.typography.titleLarge)
             }
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                if (maxWidth >= 540.dp && maxWidth > maxHeight) {
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Viewfinder(Modifier.fillMaxHeight().weight(1.2f))
+                        CameraControls(Modifier.fillMaxHeight().weight(1f).verticalScroll(rememberScrollState()))
+                    }
+                } else {
+                    val previewHeight = (maxHeight * 0.51f).coerceIn(180.dp, 460.dp)
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Viewfinder(Modifier.fillMaxWidth().height(previewHeight))
+                        CameraControls(Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Viewfinder(modifier: Modifier) {
+        Box(
+            modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF101E38)),
+            contentAlignment = Alignment.Center,
+        ) {
+            preview?.let { surface ->
+                AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
+            }
+            val selected = manualRegion ?: automaticRegion
+            val size = geometry
+            if (size != null && selected != null) {
+                CurtainOverlay(
+                    size, selected, draggable = manualRegion != null,
+                    onAdjustmentStart = {
+                        if (captureModel.takingPhoto) false
+                        else {
+                            refreshFrameRegion(editing = true)
+                            true
+                        }
+                    },
+                    onRegion = { manualRegion = it },
+                    onAdjustmentEnd = { refreshFrameRegion() },
+                )
+            }
+            if (authorized && !ready && error == null) {
+                CircularProgressIndicator(color = Palette.Panel)
+            }
+        }
+    }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable
+    private fun CameraControls(modifier: Modifier) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!authorized) {
                 Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("允许使用相机") }
             }
@@ -289,69 +351,70 @@ class CurtainCameraActivity : ComponentActivity() {
             if (authorized && error != null && preview != null) {
                 OutlinedButton(onClick = ::openCamera) { Text("重新打开相机") }
             }
-            Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black), contentAlignment = Alignment.Center) {
-                preview?.let { surface ->
-                    AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
-                }
-                val selected = manualRegion ?: automaticRegion
-                val size = geometry
-                if (size != null && selected != null) {
-                    CurtainOverlay(
-                        size, selected, draggable = manualRegion != null,
-                        onAdjustmentStart = {
-                            if (captureModel.takingPhoto) false
-                            else {
-                                refreshFrameRegion(editing = true)
-                                true
-                            }
-                        },
-                        onRegion = { manualRegion = it },
-                        onAdjustmentEnd = { refreshFrameRegion() },
-                    )
-                }
-                if (authorized && !ready && error == null) CircularProgressIndicator()
-            }
             if (geometry != null) {
-                Text("彩色修复 · " + detectionMessage)
-                lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
-                colorMessage?.let { Text("彩色检测 · " + it, style = MaterialTheme.typography.bodySmall) }
-                moireMessage?.let { Text("原图摩尔纹 · " + it, style = MaterialTheme.typography.bodySmall) }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = neutralSource, modifier = Modifier.semantics {
-                        contentDescription = "确认原画面为白色或灰色"
-                    }, onCheckedChange = {
-                        neutralSource = it
-                        refreshFrameRegion(editingRegion)
-                    })
-                    Text("原画面应为白色或灰色")
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = ::takePhoto, enabled = ready && !editingRegion && !captureModel.takingPhoto) {
                         Text(if (captureModel.takingPhoto) "正在处理…" else "拍照")
                     }
-                    Switch(checked = showCorrected, onCheckedChange = {
-                        showCorrected = it
-                        preview?.showCorrection(it)
-                    })
-                    Text(if (showCorrected) "实时修复" else "原画面")
+                    OutlinedButton(
+                        enabled = !captureModel.takingPhoto && !editingRegion,
+                        onClick = {
+                            manualRegion = if (manualRegion == null) automaticRegion ?: CurtainRegion.Default else null
+                            refreshFrameRegion()
+                        },
+                    ) {
+                        Text(if (manualRegion == null) "手动调框" else "恢复自动定位")
+                    }
                 }
-                TextButton(
-                    enabled = !captureModel.takingPhoto && !editingRegion,
-                    onClick = {
-                        manualRegion = if (manualRegion == null) automaticRegion ?: CurtainRegion.Default else null
-                        refreshFrameRegion()
-                    },
+                Surface(
+                    Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    color = Palette.Panel,
+                    shadowElevation = 3.dp,
                 ) {
-                    Text(if (manualRegion == null) "手动调框" else "恢复自动定位")
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("修复预览", style = MaterialTheme.typography.titleMedium)
+                                Text(if (showCorrected) "显示修复效果" else "显示原画面",
+                                    color = Palette.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(
+                                checked = showCorrected,
+                                modifier = Modifier.semantics { contentDescription = "修复预览" },
+                                onCheckedChange = {
+                                    showCorrected = it
+                                    preview?.showCorrection(it)
+                                },
+                            )
+                        }
+                        Text("彩色修复 · " + detectionMessage, style = MaterialTheme.typography.bodyMedium)
+                        lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
+                        colorMessage?.let { Text("彩色检测 · " + it, style = MaterialTheme.typography.bodySmall) }
+                        moireMessage?.let { Text("原图摩尔纹 · " + it, style = MaterialTheme.typography.bodySmall) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = neutralSource, modifier = Modifier.semantics {
+                                contentDescription = "确认原画面为白色或灰色"
+                            }, onCheckedChange = {
+                                neutralSource = it
+                                refreshFrameRegion(editingRegion)
+                            })
+                            Text("原画面应为白色或灰色")
+                        }
+                    }
                 }
             }
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun ReviewContent(review: CurtainStill, modifier: Modifier) {
         var original by remember(review) { mutableStateOf(review.repaired == null) }
-        Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier.fillMaxSize().rhythmBackground().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(enabled = !captureModel.saving, onClick = {
                     captureModel.resumeCamera()
@@ -360,11 +423,13 @@ class CurtainCameraActivity : ComponentActivity() {
                 Text("拍摄结果", style = MaterialTheme.typography.titleLarge)
             }
             val image = if (original) review.original else review.repaired ?: review.original
-            Image(image.asImageBitmap(), if (original) "拍摄原图" else "拍摄修复图",
-                Modifier.fillMaxWidth().weight(1f), contentScale = ContentScale.Fit)
+            Surface(Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(22.dp), color = Palette.Panel) {
+                Image(image.asImageBitmap(), if (original) "拍摄原图" else "拍摄修复图",
+                    Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
+            }
             Text(review.message)
             if (review.repaired != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = original, onClick = { original = true }, label = { Text("原图") })
                     FilterChip(selected = !original, onClick = { original = false }, label = { Text("修复图") })
                     Button(enabled = !captureModel.saving, onClick = ::savePreview) {

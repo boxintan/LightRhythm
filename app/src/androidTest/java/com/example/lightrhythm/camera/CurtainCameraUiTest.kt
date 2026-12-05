@@ -21,8 +21,11 @@ class CurtainCameraUiTest {
         compose.waitUntil(30_000) {
             compose.onAllNodesWithText("原图摩尔纹 · ", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("手动调框").performClick()
-        compose.onNodeWithContentDescription("确认原画面为白色或灰色").performClick().assertIsOn()
+        compose.onNodeWithText("手动调框").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("修复预览").performScrollTo().assertIsOn()
+        compose.onNodeWithContentDescription("修复预览").performClick().assertIsOff()
+        compose.onNodeWithContentDescription("修复预览").performClick().assertIsOn()
+        compose.onNodeWithContentDescription("确认原画面为白色或灰色").performScrollTo().performClick().assertIsOn()
         compose.waitUntil(30_000) {
             listOf("彩色检测 · 暂无明确宽幅彩色横纹", "彩色检测 · 发现宽幅颜色变化", "彩色检测 · 疑似宽幅彩色横纹").any { text ->
                 compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()

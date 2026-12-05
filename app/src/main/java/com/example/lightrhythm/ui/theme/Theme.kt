@@ -1,58 +1,47 @@
 package com.example.lightrhythm.ui.theme
 
-import android.app.Activity
-import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+internal object RhythmPalette {
+    val Ink = Color(0xFF17284A)
+    val Muted = Color(0xFF4C6281)
+    val Blue = Color(0xFF2D527F)
+    val Canvas = Color(0xFFF4F7FC)
+    val Panel = Color(0xFFE5EDF8)
+    val Lilac = Color(0xFFEEECFA)
+    val Border = Color(0xFFCDDAEB)
+}
+
+private val RhythmColors = lightColorScheme(
+    primary = RhythmPalette.Blue,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD6E7FC),
+    onPrimaryContainer = RhythmPalette.Ink,
+    secondary = Color(0xFF58547F),
+    secondaryContainer = RhythmPalette.Lilac,
+    onSecondaryContainer = RhythmPalette.Ink,
+    background = RhythmPalette.Canvas,
+    onBackground = RhythmPalette.Ink,
+    surface = RhythmPalette.Canvas,
+    onSurface = RhythmPalette.Ink,
+    surfaceVariant = RhythmPalette.Panel,
+    onSurfaceVariant = RhythmPalette.Muted,
+    outline = Color(0xFF667F9F),
+    outlineVariant = RhythmPalette.Border,
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+internal fun ComponentActivity.enableRhythmEdgeToEdge() = enableEdgeToEdge(
+    statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+    navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, 0xFF17284A.toInt()),
 )
 
 @Composable
-fun LightRhythmTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
-    content: @Composable () -> Unit
-) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+fun LightRhythmTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = RhythmColors, typography = Typography, content = content)
 }

@@ -7,17 +7,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +27,7 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 
 @Composable
-internal fun AppUpdateBar(model: AppUpdateViewModel) {
+internal fun AppUpdateAction(model: AppUpdateViewModel) {
     val state by model.state.collectAsState()
     val context = LocalContext.current
     var showDialog by rememberSaveable { mutableStateOf(false) }
@@ -65,19 +59,10 @@ internal fun AppUpdateBar(model: AppUpdateViewModel) {
         else model.installationMessage("尚未允许光律安装应用，可再次点击安装进行授权")
     }
 
-    Surface(tonalElevation = 2.dp) {
-        Row(
-            Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 52.dp).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        ) {
-            Text("版本 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium)
-            TextButton(onClick = {
-                showDialog = true
-                if (!state.busy && state.phase != UpdatePhase.READY) model.check()
-            }) { Text(if (state.phase == UpdatePhase.DOWNLOADING) "更新下载中 ${state.percent}%" else "检查更新") }
-        }
-    }
+    TextButton(onClick = {
+        showDialog = true
+        if (!state.busy && state.phase != UpdatePhase.READY) model.check()
+    }) { Text(if (state.phase == UpdatePhase.DOWNLOADING) "下载中 ${state.percent}%" else "检查更新") }
 
     if (showDialog) {
         AlertDialog(
