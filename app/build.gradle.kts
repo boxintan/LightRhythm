@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -25,7 +27,7 @@ android {
         // Temporary cloud repair (preliminary round). The values live in local.properties,
         // which is git-ignored, so no key is ever committed. Blank values leave the remote
         // module disabled and the local algorithms keep running.
-        val localProperties = java.util.Properties().apply {
+        val localProperties = Properties().apply {
             val file = rootProject.file("local.properties")
             if (file.exists()) file.inputStream().use { load(it) }
         }
