@@ -38,10 +38,19 @@ internal fun analyzeMoireTiles(width: Int, height: Int, readTile: PixelTileReade
 }
 
 private fun analyzeMoireGrid(width: Int,height: Int,grid: Int,readTile: PixelTileReader): MoireResult {
+    return analyzeMoireCells(width,height,grid,IntArray(grid*grid) { it },intArrayOf(16,32,64,128),readTile)
+}
+
+/** Same photo predicates, but a bounded caller-selected subset of cells/scales for live use. */
+internal fun analyzeMoireCells(width: Int,height: Int,grid: Int,cells: IntArray,sizes: IntArray,
+    readTile: PixelTileReader): MoireResult {
+    require(grid in 2..6 && cells.all { it in 0 until grid*grid } && cells.distinct().size==cells.size)
+    require(sizes.isNotEmpty() && sizes.all { it in listOf(16,32,64,128) && it<=width && it<=height })
     val tiles = mutableListOf<MoireTile>()
     val directions = listOf(0 to 1, 1 to 0, 1 to 1, -1 to 1, 1 to 2, -1 to 2, 2 to 1, -2 to 1)
-    val workspaces=listOf(16,32,64,128).map { MoireWorkspace(it,directions) }
-    for (gy in 0 until grid) for (gx in 0 until grid) {
+    val workspaces=sizes.map { MoireWorkspace(it,directions) }
+    for (cell in cells) {
+      val gy=cell/grid; val gx=cell%grid
       var cellBest: MoireTile? = null
       for (workspace in workspaces) {
         val size=workspace.size
@@ -161,7 +170,7 @@ private fun analyzeMoireGrid(width: Int,height: Int,grid: Int,readTile: PixelTil
       }
       cellBest?.let { tiles += it }
     }
-    return MoireResult(tiles, grid*grid)
+    return MoireResult(tiles, cells.size)
 }
 
 /** Raw and normalized color representations use the same finite-pixel mask and detrending. */
