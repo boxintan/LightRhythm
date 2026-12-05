@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.example.lightrhythm.remote.selectPhotoProcessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -16,7 +17,9 @@ import kotlinx.coroutines.withContext
 internal class PhotoViewModel(application: Application, private val saved: SavedStateHandle) :
     AndroidViewModel(application) {
     private val context = application.applicationContext
-    private val pipeline = PhotoProcessingPipeline(BandingPhotoProcessor)
+    // Cloud repair (temporary, preliminary round) is used only when local.properties
+    // configures it; otherwise this resolves to BandingPhotoProcessor. See remote/.
+    private val pipeline = PhotoProcessingPipeline(selectPhotoProcessor())
     private val detectionPipeline = PhotoDetectionPipeline()
     var bitmap by mutableStateOf<Bitmap?>(null)
         private set

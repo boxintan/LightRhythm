@@ -22,6 +22,19 @@ android {
         require(updateUrl.startsWith("https://") && updateUrl.none { it == '"' || it == '\\' || it.isWhitespace() })
         buildConfigField("String", "UPDATE_METADATA_URL", "\"$updateUrl\"")
 
+        // Temporary cloud repair (preliminary round). The values live in local.properties,
+        // which is git-ignored, so no key is ever committed. Blank values leave the remote
+        // module disabled and the local algorithms keep running.
+        val localProperties = java.util.Properties().apply {
+            val file = rootProject.file("local.properties")
+            if (file.exists()) file.inputStream().use { load(it) }
+        }
+        fun localValue(key: String): String =
+            (localProperties.getProperty(key) ?: "").replace("\"", "").replace("\\", "").trim()
+        buildConfigField("String", "REMOTE_REPAIR_BASE_URL", "\"${localValue("remoteRepairBaseUrl")}\"")
+        buildConfigField("String", "REMOTE_REPAIR_API_KEY", "\"${localValue("remoteRepairApiKey")}\"")
+        buildConfigField("String", "REMOTE_REPAIR_MODEL", "\"${localValue("remoteRepairModel")}\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
