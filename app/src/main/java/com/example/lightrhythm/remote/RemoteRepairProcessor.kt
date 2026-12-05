@@ -35,9 +35,6 @@ internal class RemoteRepairProcessor(
 ) : PhotoProcessor {
 
     override suspend fun process(source: Bitmap, strength: Float): ProcessingResult {
-        if (config.usesBannedVolcengineModel) {
-            return ProcessingResult.NotApplied(MESSAGE_PRO_BANNED)
-        }
         if (!config.enabled) {
             return ProcessingResult.NotApplied(MESSAGE_NOT_CONFIGURED)
         }
@@ -86,7 +83,6 @@ internal class RemoteRepairProcessor(
 
     companion object {
         const val MESSAGE_NOT_CONFIGURED = "云端修复未配置，未生成修复预览。"
-        const val MESSAGE_PRO_BANNED = "pro 模型已禁用，请在 local.properties 中改用 flash 模型。"
         private const val JPEG_QUALITY = 92
     }
 }

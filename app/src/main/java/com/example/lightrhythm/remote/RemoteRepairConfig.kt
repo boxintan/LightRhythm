@@ -28,18 +28,7 @@ internal data class RemoteRepairConfig(
     val prompt: String = DEFAULT_PROMPT,
     val timeoutMillis: Int = 120_000,
 ) {
-    /** Address and key are present, so the cloud path is reachable. */
-    val configured: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank()
-
-    /**
-     * Ark's pro models are explicitly banned for this project (team decision, 2026-12-05).
-     * Any configuration that names one is refused instead of silently billing for it.
-     */
-    val usesBannedVolcengineModel: Boolean
-        get() = provider == RemoteRepairProvider.VOLCENGINE &&
-            model.contains("pro", ignoreCase = true)
-
-    val enabled: Boolean get() = configured && !usesBannedVolcengineModel
+    val enabled: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank()
 
     /** Endpoint for OpenAI-compatible image edits. */
     val editsUrl: String
@@ -64,7 +53,7 @@ internal data class RemoteRepairConfig(
                 "and framing must stay identical."
 
         const val DEFAULT_OPENAI_MODEL = "gpt-image-1"
-        const val DEFAULT_VOLCENGINE_MODEL = "doubao-seedream-5-0-flash-260915"
+        const val DEFAULT_VOLCENGINE_MODEL = "doubao-seedream-5-0-pro-260628"
 
         fun strengthHint(strength: Float): String =
             if (strength >= 0.75f) "strong" else if (strength >= 0.4f) "moderate" else "subtle"

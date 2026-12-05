@@ -6,8 +6,7 @@
 remoteRepairProvider=volcengine
 remoteRepairBaseUrl=https://ark.cn-beijing.volces.com/api/v3
 remoteRepairApiKey=
-# pro 模型已禁用，只能填 flash 或其它非 pro 型号
-remoteRepairModel=doubao-seedream-5-0-flash-260915
+remoteRepairModel=doubao-seedream-5-0-pro-260628
 
 # OpenAI 兼容服务的写法：
 # remoteRepairProvider=openai

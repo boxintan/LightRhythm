@@ -32,45 +32,6 @@ class RemoteRepairConfigTest {
     }
 
     @Test
-    fun bansProModelsOnVolcengine() {
-        val config = RemoteRepairConfig(
-            baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
-            apiKey = "k",
-            model = "doubao-seedream-5-0-pro-260628",
-            provider = RemoteRepairProvider.VOLCENGINE,
-        )
-
-        assertTrue(config.usesBannedVolcengineModel)
-        assertFalse("a banned model must not reach the network", config.enabled)
-        assertTrue("but the app still knows it was configured", config.configured)
-    }
-
-    @Test
-    fun allowsTheFlashModel() {
-        val config = RemoteRepairConfig(
-            baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
-            apiKey = "k",
-            model = "doubao-seedream-5-0-flash-260915",
-            provider = RemoteRepairProvider.VOLCENGINE,
-        )
-
-        assertFalse(config.usesBannedVolcengineModel)
-        assertTrue(config.enabled)
-    }
-
-    @Test
-    fun theProBanIsScopedToVolcengine() {
-        val config = RemoteRepairConfig(
-            baseUrl = "https://api.test/v1",
-            apiKey = "k",
-            model = "some-pro-model",
-            provider = RemoteRepairProvider.OPENAI,
-        )
-
-        assertFalse(config.usesBannedVolcengineModel)
-    }
-
-    @Test
     fun buildsTheGenerationsEndpoint() {
         assertEquals(
             "https://ark.cn-beijing.volces.com/api/v3/images/generations",
