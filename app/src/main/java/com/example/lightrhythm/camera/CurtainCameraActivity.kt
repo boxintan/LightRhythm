@@ -4,13 +4,18 @@ import android.Manifest
 import android.app.ActivityManager
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.activity.viewModels
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -21,18 +26,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.lightrhythm.ui.theme.LightRhythmTheme
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
 
 class CurtainCameraActivity : ComponentActivity() {
+    private val captureModel: CurtainCaptureModel by viewModels()
     private var preview: CurtainPreview? = null
     private lateinit var session: CurtainCameraSession
     private var authorized by mutableStateOf(false)
@@ -56,6 +66,10 @@ class CurtainCameraActivity : ComponentActivity() {
         if (granted && cameraActive) openCamera()
         else if (!granted) error = "请允许使用相机。也可以在系统设置里开启光律的相机权限。"
     }
+    private val storagePermission = registerForActivityResult(RequestPermission()) { granted ->
+        if (granted) captureModel.save() else captureModel.storagePermissionDenied()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -66,12 +80,18 @@ class CurtainCameraActivity : ComponentActivity() {
         savedInstanceState?.getFloatArray("curtain")?.takeIf { it.size == 8 }?.let { saved ->
             region = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
         }
-        confirmed = savedInstanceState?.getBoolean("confirmed") ?: false
+        confirmed = savedInstanceState?.getBoolean("confirmed") == true &&
+            savedInstanceState.getInt("orientation") == resources.configuration.orientation
         updateRegion(region, confirmed)
         session = CurtainCameraSession(this, this, ::onFrame, { ready = it }, { error = it })
         setContent {
             LightRhythmTheme {
-                Scaffold { insets -> CameraContent(Modifier.padding(insets)) }
+                Scaffold { insets ->
+                    val review = captureModel.review
+                    LaunchedEffect(review) { if (review != null) closeCamera() }
+                    if (review != null) ReviewContent(review, Modifier.padding(insets))
+                    else CameraContent(Modifier.padding(insets))
+                }
             }
         }
     }
@@ -81,7 +101,7 @@ class CurtainCameraActivity : ComponentActivity() {
         cameraActive = true
         authorized = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
-        if (authorized) openCamera()
+        if (authorized && captureModel.review == null && !captureModel.takingPhoto) openCamera()
     }
 
     override fun onResume() {
@@ -108,6 +128,7 @@ class CurtainCameraActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
         outState.putBoolean("confirmed", confirmed)
+        outState.putInt("orientation", resources.configuration.orientation)
         super.onSaveInstanceState(outState)
     }
 
@@ -177,6 +198,39 @@ class CurtainCameraActivity : ComponentActivity() {
         preview?.setCorrectionRevision(settings.revision)
     }
 
+    private fun takePhoto() {
+        val camera = session.capture ?: return
+        val current = geometry ?: return
+        val settings = frameSettings.get()
+        if (!settings.confirmed || !captureModel.beginCapture()) return
+        val assessment = liveAssessment.get()
+        val verified = assessment?.revision == settings.revision &&
+            SystemClock.elapsedRealtimeNanos() - assessment.verifiedNanos <= 750_000_000L
+        val folder = File(filesDir, "camera-originals")
+        if (!folder.isDirectory && !folder.mkdirs()) {
+            captureModel.captureFailed()
+            return
+        }
+        val file = File(folder, "LightRhythm_" + UUID.randomUUID() + ".jpg")
+        try {
+            camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
+                ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        captureModel.process(file, settings.region, current.rotation, verified)
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        file.delete()
+                        captureModel.captureFailed()
+                        if (cameraActive && session.capture == null && !isDestroyed) openCamera()
+                    }
+                })
+        } catch (_: Exception) {
+            file.delete()
+            captureModel.captureFailed()
+        }
+    }
+
     @Composable
     private fun CameraContent(modifier: Modifier) {
         Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,6 +242,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("允许使用相机") }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            captureModel.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (authorized && error != null && preview != null) {
                 OutlinedButton(onClick = ::openCamera) { Text("重新打开相机") }
             }
@@ -195,13 +250,18 @@ class CurtainCameraActivity : ComponentActivity() {
                 preview?.let { surface ->
                     AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
                 }
-                geometry?.let { size -> CurtainOverlay(size, region) { updateRegion(it, false) } }
+                geometry?.let { size ->
+                    CurtainOverlay(size, region) { if (!captureModel.takingPhoto) updateRegion(it, false) }
+                }
                 if (authorized && !ready && error == null) CircularProgressIndicator()
             }
             if (geometry != null) {
                 Text(detectionMessage)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = { updateRegion(region, true) }, enabled = !confirmed) { Text("确认幕布") }
+                    if (!confirmed) Button(onClick = { updateRegion(region, true) }) { Text("确认幕布") }
+                    else Button(onClick = ::takePhoto, enabled = ready && !captureModel.takingPhoto) {
+                        Text(if (captureModel.takingPhoto) "正在处理…" else "拍照")
+                    }
                     Switch(checked = showCorrected, onCheckedChange = {
                         showCorrected = it
                         preview?.showCorrection(it)
@@ -213,6 +273,40 @@ class CurtainCameraActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun ReviewContent(review: CurtainStill, modifier: Modifier) {
+        var original by remember(review) { mutableStateOf(review.repaired == null) }
+        Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = !captureModel.saving, onClick = {
+                    captureModel.resumeCamera()
+                    if (cameraActive && authorized) openCamera()
+                }) { Text("继续拍摄") }
+                Text("拍摄结果", style = MaterialTheme.typography.titleLarge)
+            }
+            val image = if (original) review.original else review.repaired ?: review.original
+            Image(image.asImageBitmap(), if (original) "拍摄原图" else "拍摄修复图",
+                Modifier.fillMaxWidth().weight(1f), contentScale = ContentScale.Fit)
+            Text(review.message)
+            if (review.repaired != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(selected = original, onClick = { original = true }, label = { Text("原图") })
+                    FilterChip(selected = !original, onClick = { original = false }, label = { Text("修复图") })
+                    Button(enabled = !captureModel.saving, onClick = ::savePreview) {
+                        Text(if (captureModel.saving) "正在保存…" else "保存修复副本")
+                    }
+                }
+            }
+            captureModel.message?.let { Text(it) }
+        }
+    }
+
+    private fun savePreview() {
+        if (Build.VERSION.SDK_INT <= 28 && ContextCompat.checkSelfPermission(this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else captureModel.save()
+    }
 }
 
 private data class FrameSettings(val revision: Long, val region: CurtainRegion, val confirmed: Boolean)
