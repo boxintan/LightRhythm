@@ -46,6 +46,22 @@ remoteRepairModel=doubao-seedream-5-0-pro-260628
 | `volcengine` | `POST {baseUrl}/images/generations`，JSON，`image` 传 `data:image/jpeg;base64,...` |
 | `openai`（默认） | `POST {baseUrl}/images/edits`，multipart |
 
+## CI 发布包临时带 key
+
+`.github/workflows/android.yml` 在 **main 推送**时（PR 不执行）读取以下配置写入构建机的
+`local.properties`：
+
+| 名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `REMOTE_REPAIR_API_KEY` | Secret | 必填；不配置则只构建本地算法版 |
+| `REMOTE_REPAIR_BASE_URL` | Variable | 可选，默认 `https://ark.cn-beijing.volces.com/api/v3` |
+| `REMOTE_REPAIR_MODEL` | Variable | 可选，默认 `doubao-seedream-5-0-pro-260628` |
+
+配置入口：仓库 Settings → Secrets and variables → Actions。
+
+**安全警告**：发布出来的 APK 是公开可下载的，key 会打进 `BuildConfig`，任何人都能反编译
+取出。只应使用单独申请的低额度 key，演示结束后立即轮换或删除。
+
 切换点只有一处，`PhotoViewModel`：
 
 ```kotlin
