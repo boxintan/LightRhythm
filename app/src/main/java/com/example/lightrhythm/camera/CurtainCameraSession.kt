@@ -2,6 +2,7 @@ package com.example.lightrhythm.camera
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Rational
@@ -17,6 +18,9 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.example.lightrhythm.model.FrameRegion
+import com.example.lightrhythm.model.LumaFrame
+import com.example.lightrhythm.model.RealtimeDetectionResult
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -29,11 +33,13 @@ internal data class CameraFrame(
     val receivedNanos: Long,
     val bitmap: Bitmap,
     val geometry: FrameGeometry,
+    val lumaEvidence: RealtimeDetectionResult? = null,
 )
 
 internal class CurtainCameraSession(
     private val context: Context,
     private val owner: LifecycleOwner,
+    private val lumaRequest: () -> CurtainLumaRequest?,
     private val onFrame: (CameraFrame) -> Unit,
     private val onReady: (Boolean) -> Unit,
     private val onError: (String) -> Unit,
@@ -42,6 +48,7 @@ internal class CurtainCameraSession(
     private val worker = Executors.newSingleThreadExecutor()
     private val epoch = AtomicLong()
     private val frameIds = AtomicLong()
+    private val lumaProbe = CurtainLumaProbe()
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
     var capture: ImageCapture? = null
@@ -61,6 +68,7 @@ internal class CurtainCameraSession(
                 }
                 val analyzer = ImageAnalysis.Builder()
                     .setTargetRotation(rotation)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .setResolutionSelector(
                         ResolutionSelector.Builder().setResolutionStrategy(
                             ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
@@ -91,9 +99,10 @@ internal class CurtainCameraSession(
             val crop = Rect(image.cropRect)
             val rotation = image.imageInfo.rotationDegrees
             val timestamp = image.imageInfo.timestamp
+            val luminance = readLuma(image, crop, rotation, timestamp)
             val bitmap = boundPreview(image.toBitmap(), crop)
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap,
-                FrameGeometry(bitmap.width, bitmap.height, rotation))
+                FrameGeometry(bitmap.width, bitmap.height, rotation), luminance)
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")
@@ -103,6 +112,20 @@ internal class CurtainCameraSession(
             image.close()
         }
         if (request == epoch.get()) onFrame(frame)
+    }
+
+    private fun readLuma(image: ImageProxy, crop: Rect, rotation: Int, timestamp: Long): RealtimeDetectionResult? {
+        val settings = lumaRequest() ?: return null
+        if (image.format != ImageFormat.YUV_420_888) return null
+        val plane = image.planes.firstOrNull() ?: return null
+        val input = LumaFrame(timestamp, image.width, image.height, plane.buffer.duplicate(),
+            plane.rowStride, plane.pixelStride, streamId = settings.revision)
+        return try {
+            lumaProbe.analyze(input, FrameRegion(crop.left, crop.top, crop.right, crop.bottom),
+                settings.region.inSensorCoordinates(rotation))
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
 
     fun isCurrent(frame: CameraFrame): Boolean = frame.sessionId == epoch.get()

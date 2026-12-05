@@ -53,12 +53,14 @@ class CurtainCameraActivity : ComponentActivity() {
     private var confirmed by mutableStateOf(false)
     private var showCorrected by mutableStateOf(true)
     private var detectionMessage by mutableStateOf("请先框选并确认幕布")
+    private var lumaMessage by mutableStateOf<String?>(null)
     private val frameSettings = AtomicReference(FrameSettings(0, CurtainRegion.Default, false))
     private val liveAssessment = AtomicReference<LiveAssessment?>()
     private val engine: CurtainBandingEngine = ProjectionBandingEngine()
     private var analyzedRevision = -1L // Camera worker only
     private var analyzedGeometry: FrameGeometry? = null
     private var lastPostedStatus: String? = null
+    private var lastPostedLumaStatus: String? = null
     @Volatile private var cameraActive = false
     @Volatile private var previousGeometry: FrameGeometry? = null
     private val permission = registerForActivityResult(RequestPermission()) { granted ->
@@ -83,7 +85,7 @@ class CurtainCameraActivity : ComponentActivity() {
         confirmed = savedInstanceState?.getBoolean("confirmed") == true &&
             savedInstanceState.getInt("orientation") == resources.configuration.orientation
         updateRegion(region, confirmed)
-        session = CurtainCameraSession(this, this, ::onFrame, { ready = it }, { error = it })
+        session = CurtainCameraSession(this, this, ::lumaRequest, ::onFrame, { ready = it }, { error = it })
         setContent {
             LightRhythmTheme {
                 Scaffold { insets ->
@@ -157,6 +159,7 @@ class CurtainCameraActivity : ComponentActivity() {
             analyzedRevision = settings.revision
             analyzedGeometry = frame.geometry
             lastPostedStatus = null
+            lastPostedLumaStatus = null
             liveAssessment.set(null)
         }
         val sensorRegion = settings.region.inSensorCoordinates(frame.geometry.rotation)
@@ -182,6 +185,15 @@ class CurtainCameraActivity : ComponentActivity() {
                 if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) detectionMessage = message
             }
         }
+        val luma = if (settings.confirmed) frame.lumaEvidence?.takeIf {
+            it.streamId == settings.revision && it.timestampNs == frame.timestampNanos
+        }.curtainStatus() else null
+        if (lastPostedLumaStatus != luma) {
+            lastPostedLumaStatus = luma
+            runOnUiThread {
+                if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) lumaMessage = luma
+            }
+        }
         if (previousGeometry != frame.geometry) {
             previousGeometry = frame.geometry
             runOnUiThread { if (cameraActive && session.isCurrent(frame)) geometry = frame.geometry }
@@ -194,8 +206,13 @@ class CurtainCameraActivity : ComponentActivity() {
         confirmed = apply
         val settings = FrameSettings(frameSettings.get().revision + 1, next, apply)
         frameSettings.set(settings)
+        lumaMessage = null
         liveAssessment.set(null)
         preview?.setCorrectionRevision(settings.revision)
+    }
+
+    private fun lumaRequest(): CurtainLumaRequest? = frameSettings.get().let {
+        if (it.confirmed) CurtainLumaRequest(it.revision, it.region) else null
     }
 
     private fun takePhoto() {
@@ -256,7 +273,8 @@ class CurtainCameraActivity : ComponentActivity() {
                 if (authorized && !ready && error == null) CircularProgressIndicator()
             }
             if (geometry != null) {
-                Text(detectionMessage)
+                Text("彩色修复 · " + detectionMessage)
+                lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (!confirmed) Button(onClick = { updateRegion(region, true) }) { Text("确认幕布") }
                     else Button(onClick = ::takePhoto, enabled = ready && !captureModel.takingPhoto) {
