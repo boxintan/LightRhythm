@@ -24,6 +24,7 @@ internal fun validateRealtimeFrame(frame: LumaFrame) {
     val r = frame.region
     require(r.left >= 0 && r.top >= 0 && r.right <= frame.width && r.bottom <= frame.height)
     require(r.right > r.left && r.bottom > r.top)
+    validateRealtimeColor(frame)
 }
 
 /** Four disjoint strips, bounded samples across each strip; never subsample the stripe axis. */

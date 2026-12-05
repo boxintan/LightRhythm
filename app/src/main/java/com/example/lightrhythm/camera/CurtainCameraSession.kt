@@ -37,7 +37,8 @@ internal data class CameraFrame(
     val selection: CurtainFrameSelection? = null,
 )
 
-internal data class CurtainFrameRequest(val revision: Long, val manualRegion: CurtainRegion?, val editing: Boolean = false)
+internal data class CurtainFrameRequest(val revision: Long, val manualRegion: CurtainRegion?, val editing: Boolean = false,
+    val neutralSource: Boolean = false)
 internal data class CurtainFrameSelection(val revision: Long, val streamId: Long, val sensorRegion: CurtainRegion?)
 
 internal class CurtainCameraSession(
@@ -110,7 +111,9 @@ internal class CurtainCameraSession(
             val geometry = FrameGeometry(bitmap.width, bitmap.height, rotation)
             val settings = regionRequest()
             val selection = selectRegion(settings, bitmap, geometry)
-            val luminance = readLuma(image, crop, timestamp, selection)
+            val luminance = selection.sensorRegion?.let {
+                lumaProbe.analyze(bitmap, timestamp, selection.streamId, it, settings.neutralSource)
+            }
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry, luminance, selection)
         } catch (_: Exception) {
             main.execute {
@@ -137,21 +140,6 @@ internal class CurtainCameraSession(
             else -> regionTracker.update(CurtainLocator.locate(bitmap))
         }
         return CurtainFrameSelection(settings.revision, regionTracker.streamId, region)
-    }
-
-    private fun readLuma(
-        image: ImageProxy, crop: Rect, timestamp: Long, selection: CurtainFrameSelection,
-    ): RealtimeDetectionResult? {
-        val region = selection.sensorRegion ?: return null
-        if (image.format != ImageFormat.YUV_420_888) return null
-        val plane = image.planes.firstOrNull() ?: return null
-        val input = LumaFrame(timestamp, image.width, image.height, plane.buffer.duplicate(),
-            plane.rowStride, plane.pixelStride, streamId = selection.streamId)
-        return try {
-            lumaProbe.analyze(input, FrameRegion(crop.left, crop.top, crop.right, crop.bottom), region)
-        } catch (_: IllegalArgumentException) {
-            null
-        }
     }
 
     fun isCurrent(frame: CameraFrame): Boolean = frame.sessionId == epoch.get()

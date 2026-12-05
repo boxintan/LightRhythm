@@ -55,12 +55,15 @@ class CurtainCameraActivity : ComponentActivity() {
     private var showCorrected by mutableStateOf(true)
     private var detectionMessage by mutableStateOf(SEARCHING)
     private var lumaMessage by mutableStateOf<String?>(null)
+    private var colorMessage by mutableStateOf<String?>(null)
+    private var neutralSource by mutableStateOf(false)
     private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
     private val liveAssessment = AtomicReference<LiveAssessment?>()
     private val engine: CurtainBandingEngine = ProjectionBandingEngine()
     private var analyzedStream = -1L // Camera worker only
     private var lastPostedStatus: String? = null
     private var lastPostedLumaStatus: String? = null
+    private var lastPostedColorStatus: String? = null
     private var lastPostedRegion: CurtainRegion? = null
     @Volatile private var cameraActive = false
     private val permission = registerForActivityResult(RequestPermission()) { granted ->
@@ -82,6 +85,7 @@ class CurtainCameraActivity : ComponentActivity() {
         savedInstanceState?.getFloatArray("curtain")?.takeIf { it.size == 8 }?.let { saved ->
             manualRegion = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
         }
+        neutralSource = savedInstanceState?.getBoolean("neutralSource") == true
         refreshFrameRegion()
         session = CurtainCameraSession(this, this, frameSettings::get, ::onFrame, { ready = it }, { error = it })
         setContent {
@@ -126,6 +130,7 @@ class CurtainCameraActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("neutralSource", neutralSource)
         manualRegion?.let { region ->
             outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
         }
@@ -174,25 +179,30 @@ class CurtainCameraActivity : ComponentActivity() {
         val correction = analysis.correction?.takeIf {
             now - frame.receivedNanos <= PREVIEW_BUDGET_NANOS && it.matches(frame.id, frame.geometry.height)
         }
+        val evidence = frame.lumaEvidence?.takeIf {
+            it.streamId == selection.streamId && it.timestampNs == frame.timestampNanos
+        }
         val uprightRegion = sensorRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
         liveAssessment.set(uprightRegion?.let {
-            LiveAssessment(settings.revision, frame.receivedNanos, frame.geometry.rotation, it, correction != null)
+            LiveAssessment(settings.revision, frame.receivedNanos, frame.geometry.rotation, it,
+                evidence.curtainColorConfirmed(selection.streamId, frame.timestampNanos) || correction != null)
         })
         preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default, correction))
         val message = if (analysis.correction != null && correction == null) "当前帧校正超时，显示原画面" else analysis.message
-        val luma = frame.lumaEvidence?.takeIf {
-            it.streamId == selection.streamId && it.timestampNs == frame.timestampNanos
-        }.curtainStatus()
-        if (lastPostedStatus != message || lastPostedRegion != uprightRegion || lastPostedLumaStatus != luma) {
+        val luma = evidence.curtainStatus()
+        val color = evidence.curtainColorStatus()
+        if (lastPostedStatus != message || lastPostedRegion != uprightRegion || lastPostedLumaStatus != luma || lastPostedColorStatus != color) {
             lastPostedStatus = message
             lastPostedRegion = uprightRegion
             lastPostedLumaStatus = luma
+            lastPostedColorStatus = color
             runOnUiThread {
                 if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) {
                     geometry = frame.geometry
                     detectionMessage = message
                     automaticRegion = uprightRegion.takeIf { settings.manualRegion == null }
                     lumaMessage = luma
+                    colorMessage = color
                 }
             }
         }
@@ -206,9 +216,10 @@ class CurtainCameraActivity : ComponentActivity() {
             else -> SEARCHING
         }
         automaticRegion = null
-        val settings = CurtainFrameRequest(frameSettings.get().revision + 1, manualRegion, editing)
+        val settings = CurtainFrameRequest(frameSettings.get().revision + 1, manualRegion, editing, neutralSource)
         frameSettings.set(settings)
         lumaMessage = null
+        colorMessage = null
         liveAssessment.set(null)
         preview?.setCorrectionRevision(settings.revision)
     }
@@ -289,6 +300,16 @@ class CurtainCameraActivity : ComponentActivity() {
             if (geometry != null) {
                 Text("彩色修复 · " + detectionMessage)
                 lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
+                colorMessage?.let { Text("彩色检测 · " + it, style = MaterialTheme.typography.bodySmall) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = neutralSource, modifier = Modifier.semantics {
+                        contentDescription = "确认原画面为白色或灰色"
+                    }, onCheckedChange = {
+                        neutralSource = it
+                        refreshFrameRegion(editingRegion)
+                    })
+                    Text("原画面应为白色或灰色")
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(onClick = ::takePhoto, enabled = ready && !editingRegion && !captureModel.takingPhoto) {
                         Text(if (captureModel.takingPhoto) "正在处理…" else "拍照")

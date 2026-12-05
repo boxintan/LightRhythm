@@ -2,6 +2,8 @@ package com.example.lightrhythm.detection
 
 import com.example.lightrhythm.model.LumaFrame
 import com.example.lightrhythm.model.RealtimeDetectionConfig
+import com.example.lightrhythm.model.ColorPlane
+import com.example.lightrhythm.model.RgbColorPlane
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.ByteBuffer
@@ -13,11 +15,12 @@ fun main(args: Array<String>) {
     require(args.size in 1..2) { "outputDirectory [privatePhotoDirectory]" }
     val output = File(args[0])
     require(output.isDirectory)
-    val summary = mutableListOf("scenario,width,height,measuredFrames,medianMs,p95Ms,maxMs,firstInstanceCallMs,temporalCandidates,fullSearches")
+    val summary = mutableListOf("scenario,width,height,measuredFrames,medianMs,p95Ms,maxMs,firstInstanceCallMs,suspectedFrames,fullSearches")
     val timings = mutableListOf("scenario,width,height,index,status,searchMode,elapsedMs")
     for ((width, height) in listOf(1280 to 720, 1920 to 1080)) {
-        for (scenario in listOf("moving-bands", "stationary-texture", "clean-gradient")) {
+        for (scenario in listOf("moving-bands", "stationary-texture", "clean-gradient", "broad-color", "untrusted-colored-content")) {
             val buffer = ByteBuffer.allocate(width * height)
+            val rgb = if (scenario in listOf("broad-color", "untrusted-colored-content")) ByteBuffer.allocate(width * height * 3) else null
             val detector = RealtimeBandingDetector()
             val elapsed = mutableListOf<Double>()
             var firstMs = 0.0
@@ -27,12 +30,21 @@ fun main(args: Array<String>) {
                 val phase = if (scenario == "moving-bands") .25 * i else .5
                 for (y in 0 until height) {
                     val stripe = if (scenario == "clean-gradient") 0.0 else 14 * cos(2 * PI * y / 24 + phase)
+                    val colorValue = 42 * cos(PI * y / (height - 1))
                     for (x in 0 until width) {
-                        val value = 100 + 18.0 * y / height + 12.0 * x / width + stripe
+                        val value = if (rgb == null) 100 + 18.0 * y / height + 12.0 * x / width + stripe else 170.0
                         buffer.put(y * width + x, value.roundToInt().coerceIn(0, 255).toByte())
+                        if (rgb != null) {
+                            val at = (y * width + x) * 3
+                            rgb.put(at, (170 - .114 / .299 * colorValue).roundToInt().toByte())
+                            rgb.put(at + 1, 170.toByte())
+                            rgb.put(at + 2, (170 + colorValue).roundToInt().toByte())
+                        }
                     }
                 }
-                val frame = LumaFrame(i * 33_333_333L, width, height, buffer, width)
+                val frame = LumaFrame(i * 33_333_333L, width, height, buffer, width,
+                    color = rgb?.let { RgbColorPlane(ColorPlane(it, width * 3, 3)) },
+                    assumeNeutralBackground = scenario == "broad-color")
                 val start = System.nanoTime()
                 val result = detector.analyze(frame)
                 val ms = (System.nanoTime() - start) / 1e6
