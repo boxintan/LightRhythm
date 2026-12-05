@@ -12,7 +12,7 @@ import com.example.lightrhythm.PhotoProcessor
  */
 internal fun selectPhotoProcessor(
     config: RemoteRepairConfig = RemoteRepairConfig.fromBuildConfig(),
-): PhotoProcessor = if (config.enabled) RemoteRepairProcessor(config) else BandingPhotoProcessor
+): PhotoProcessor = if (config.configured) RemoteRepairProcessor(config) else BandingPhotoProcessor
 
 /** Picks the wire format. Adding a provider means adding one branch and one client file. */
 internal fun clientFor(config: RemoteRepairConfig): RemoteRepairClient = when (config.provider) {

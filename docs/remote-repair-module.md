@@ -34,8 +34,13 @@
 remoteRepairProvider=volcengine
 remoteRepairBaseUrl=https://ark.cn-beijing.volces.com/api/v3
 remoteRepairApiKey=你的密钥
-remoteRepairModel=doubao-seedream-5-0-pro-260628
+remoteRepairModel=doubao-seedream-5-0-flash-260915
 ```
+
+**pro 模型已禁用（2026-12-05，用户要求）**：只要 `model` 里含 `pro`，配置
+`usesBannedVolcengineModel` 为真，实际调用会被拒绝并在界面提示
+「pro 模型已禁用，请在 local.properties 中改用 flash 模型。」，不会产生费用。
+要解除，删掉 `RemoteRepairConfig` 里那段判断和对应测试即可。
 
 `app/build.gradle.kts` 把这四项写进 `BuildConfig`，运行时不读取文件。
 地址或密钥任一为空 → 模块保持关闭，App 行为与之前完全一致；
@@ -83,9 +88,11 @@ Ark 侧的关键约束（2026-12-05 实测）：
 - 单元测试 35 个：multipart 组装、b64/url 解析、异常响应、配置开关、端点拼接、
   检测结论到提示词的映射、Ark 请求体与响应解析、JPEG 尺寸解析、尺寸换算
 - 与现有 App 代码的集成编译通过（Android 桩库）
-- **真实接口已跑通**：用 512×512 的合成横带图，经 `VolcengineImageClient` 实际调用
-  `doubao-seedream-5-0-pro-260628`，返回可用 JPEG，横带被去除、矩形与圆形位置不变，
-  输出按规则放大到 960×960。
+- **真实接口已跑通**：用 512×512 的合成横带图，经 `VolcengineImageClient` 实际调用，
+  返回可用 JPEG，输出按规则放大到 960×960。
+- 模型对比（同一张合成图）：`doubao-seedream-5-0-pro-260628` 去带干净；
+  `doubao-seedream-5-0-flash-260915` **保留甚至加重了横带**。目前按用户要求禁用 pro、
+  改用 flash，因此合成图上没有达到修复效果。
 
 **仍未验证**：真机上的完整链路（A 检测 → 网络 → 解码 → 预览），以及真实投影照片的修复
 效果。这一步需要装到手机上用真实照片确认。
