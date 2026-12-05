@@ -2,6 +2,14 @@ package com.example.lightrhythm.remote
 
 import com.example.lightrhythm.BuildConfig
 
+internal enum class RemoteRepairProvider {
+    /** OpenAI-compatible multipart `{baseUrl}/images/edits`. */
+    OPENAI,
+
+    /** Volcengine Ark JSON `{baseUrl}/images/generations`. */
+    VOLCENGINE,
+}
+
 /**
  * Temporary cloud-repair settings for the preliminary round.
  *
@@ -16,6 +24,7 @@ internal data class RemoteRepairConfig(
     val baseUrl: String = "",
     val apiKey: String = "",
     val model: String = "gpt-image-1",
+    val provider: RemoteRepairProvider = RemoteRepairProvider.OPENAI,
     val prompt: String = DEFAULT_PROMPT,
     val timeoutMillis: Int = 120_000,
 ) {
@@ -24,6 +33,10 @@ internal data class RemoteRepairConfig(
     /** Endpoint for OpenAI-compatible image edits. */
     val editsUrl: String
         get() = baseUrl.trimEnd('/') + "/images/edits"
+
+    /** Endpoint for Volcengine Ark image generation/editing. */
+    val generationsUrl: String
+        get() = baseUrl.trimEnd('/') + "/images/generations"
 
     /**
      * The instruction sent to the model: the fixed no-content-change rule plus what A measured.
@@ -39,10 +52,32 @@ internal data class RemoteRepairConfig(
                 "a screen or LED light. Keep every detail of the scene unchanged: text, faces, edges " +
                 "and framing must stay identical."
 
-        fun fromBuildConfig(): RemoteRepairConfig = RemoteRepairConfig(
-            baseUrl = BuildConfig.REMOTE_REPAIR_BASE_URL,
-            apiKey = BuildConfig.REMOTE_REPAIR_API_KEY,
-            model = BuildConfig.REMOTE_REPAIR_MODEL.ifBlank { "gpt-image-1" },
-        )
+        const val DEFAULT_OPENAI_MODEL = "gpt-image-1"
+        const val DEFAULT_VOLCENGINE_MODEL = "doubao-seedream-5-0-pro-260628"
+
+        fun strengthHint(strength: Float): String =
+            if (strength >= 0.75f) "strong" else if (strength >= 0.4f) "moderate" else "subtle"
+
+        fun fromBuildConfig(): RemoteRepairConfig {
+            val provider = providerFrom(BuildConfig.REMOTE_REPAIR_PROVIDER)
+            return RemoteRepairConfig(
+                baseUrl = BuildConfig.REMOTE_REPAIR_BASE_URL,
+                apiKey = BuildConfig.REMOTE_REPAIR_API_KEY,
+                model = BuildConfig.REMOTE_REPAIR_MODEL.ifBlank {
+                    if (provider == RemoteRepairProvider.VOLCENGINE) {
+                        DEFAULT_VOLCENGINE_MODEL
+                    } else {
+                        DEFAULT_OPENAI_MODEL
+                    }
+                },
+                provider = provider,
+            )
+        }
+
+        private fun providerFrom(raw: String): RemoteRepairProvider =
+            when (raw.trim().lowercase()) {
+                "volcengine", "volces", "ark", "doubao" -> RemoteRepairProvider.VOLCENGINE
+                else -> RemoteRepairProvider.OPENAI
+            }
     }
 }

@@ -25,7 +25,7 @@ internal class OpenAiCompatibleClient(
             val context = currentCoroutineContext()
 
             val boundary = "----lightrhythm" + BOUNDARY_COUNTER.incrementAndGet()
-            val strengthHint = if (strength >= 0.75f) "strong" else if (strength >= 0.4f) "moderate" else "subtle"
+            val strengthHint = RemoteRepairConfig.strengthHint(strength)
             val body = OpenAiImageEditProtocol.multipartBody(
                 boundary = boundary,
                 fields = mapOf(

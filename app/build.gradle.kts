@@ -34,6 +34,7 @@ android {
         buildConfigField("String", "REMOTE_REPAIR_BASE_URL", "\"${localValue("remoteRepairBaseUrl")}\"")
         buildConfigField("String", "REMOTE_REPAIR_API_KEY", "\"${localValue("remoteRepairApiKey")}\"")
         buildConfigField("String", "REMOTE_REPAIR_MODEL", "\"${localValue("remoteRepairModel")}\"")
+        buildConfigField("String", "REMOTE_REPAIR_PROVIDER", "\"${localValue("remoteRepairProvider")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

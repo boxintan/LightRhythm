@@ -30,7 +30,7 @@ import java.io.ByteArrayOutputStream
  */
 internal class RemoteRepairProcessor(
     private val config: RemoteRepairConfig = RemoteRepairConfig.fromBuildConfig(),
-    private val client: RemoteRepairClient = OpenAiCompatibleClient(config),
+    private val client: RemoteRepairClient = clientFor(config),
     private val detect: (Bitmap) -> BandingResult = ::detectBanding,
 ) : PhotoProcessor {
 

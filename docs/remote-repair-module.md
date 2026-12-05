@@ -27,16 +27,24 @@
 
 ## 开关方式
 
-默认关闭。只有在 `local.properties`（已在 `.gitignore` 中）填了接口地址和密钥时才启用：
+默认关闭。只有在 `local.properties`（已在 `.gitignore` 中）填了接口地址和密钥时才启用。
+初赛当前使用 **火山方舟（Volcengine Ark）**：
 
 ```properties
-remoteRepairBaseUrl=https://your-endpoint/v1
-remoteRepairApiKey=sk-xxxx
-remoteRepairModel=gpt-image-1
+remoteRepairProvider=volcengine
+remoteRepairBaseUrl=https://ark.cn-beijing.volces.com/api/v3
+remoteRepairApiKey=你的密钥
+remoteRepairModel=doubao-seedream-5-0-pro-260628
 ```
 
-`app/build.gradle.kts` 把这三项写进 `BuildConfig`，运行时不读取文件。
-地址或密钥任一为空 → 模块保持关闭，App 行为与之前完全一致。
+`app/build.gradle.kts` 把这四项写进 `BuildConfig`，运行时不读取文件。
+地址或密钥任一为空 → 模块保持关闭，App 行为与之前完全一致；
+`remoteRepairProvider` 留空按 `openai` 处理。
+
+| provider | 请求形状 |
+| --- | --- |
+| `volcengine` | `POST {baseUrl}/images/generations`，JSON，`image` 传 `data:image/jpeg;base64,...` |
+| `openai`（默认） | `POST {baseUrl}/images/edits`，multipart |
 
 切换点只有一处，`PhotoViewModel`：
 
@@ -53,22 +61,34 @@ private val pipeline = PhotoProcessingPipeline(selectPhotoProcessor())
 | `RemoteRepairConfig` | 配置与开关判断；提示词 = 「内容不变」固定规则 + A 的实测结论 |
 | `RemoteRepairHint` | A 的 `BandingResult` 压缩成中立的结论对象，客户端不依赖 A 的包 |
 | `RemoteRepairClient` | 可替换的接口边界，接收图片 + 检测结论 |
+| `ImageApiJson` | 窄 JSON 转义/取字段，两个协议共用，不引入 JSON 依赖 |
 | `OpenAiImageEditProtocol` | multipart 组装、响应解析（纯 Kotlin，可单测） |
 | `OpenAiCompatibleClient` | `HttpURLConnection` 调 `/images/edits`，不新增依赖 |
+| `VolcengineImageProtocol` | Ark 的 JSON 请求体与 `data[0].b64_json` 解析 |
+| `VolcengineImageClient` | `HttpURLConnection` 调 `/images/generations`，不新增依赖 |
+| `JpegSize` / `VolcengineSize` | 从 JPEG 头读尺寸，并按 Ark 的像素范围/宽高比约束换算 |
 | `RemoteRepairProcessor` | A 检测 → 结论 → 编码 JPEG → 调用 → 解码结果 |
-| `ProcessorSelection` | 云端/本地的唯一选择点 |
+| `ProcessorSelection` | 云端/本地的选择点、provider → 客户端的唯一分派点 |
 
-接口按 **OpenAI 兼容格式**（`POST {baseUrl}/images/edits`，`response_format=b64_json`）实现，
-换服务商通常只改 `local.properties` 里的三项。
+Ark 侧的关键约束（2026-12-05 实测）：
+
+- `image` 接受 `data:image/jpeg;base64,...` 字符串；
+- 必须 `response_format=b64_json`，否则只拿到 24 小时有效的 URL；
+- `watermark` 强制为 `false`，否则「AI生成」水印会烧进修复结果；
+- `size` 传精确的 `宽x高`，由 `JpegSize` + `VolcengineSize` 按原图比例换算到
+  `[921600, 16777216]` 像素、16:1 以内的范围，避免预览被拉伸。
 
 ## 验证范围
 
-- 单元测试 19 个：multipart 组装、b64/url 解析、异常响应、配置开关、端点拼接、
-  检测结论到提示词的映射（明暗/彩色/混合、周期取舍、无检出时不产生 hint）
+- 单元测试 35 个：multipart 组装、b64/url 解析、异常响应、配置开关、端点拼接、
+  检测结论到提示词的映射、Ark 请求体与响应解析、JPEG 尺寸解析、尺寸换算
 - 与现有 App 代码的集成编译通过（Android 桩库）
+- **真实接口已跑通**：用 512×512 的合成横带图，经 `VolcengineImageClient` 实际调用
+  `doubao-seedream-5-0-pro-260628`，返回可用 JPEG，横带被去除、矩形与圆形位置不变，
+  输出按规则放大到 960×960。
 
-**未验证**：真实接口调用。没有密钥和网络环境，实际往返、返回图解码、耗时都需在真机
-上用真实配置确认。
+**仍未验证**：真机上的完整链路（A 检测 → 网络 → 解码 → 预览），以及真实投影照片的修复
+效果。这一步需要装到手机上用真实照片确认。
 
 ## 必须知道的限制
 
