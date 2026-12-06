@@ -10,10 +10,27 @@ data class MoireTile(val x: Int, val y: Int, val size: Int, val channel: String,
     val evidenceMethod: String = "dual-recurrence", val spectralConcentration: Double? = null)
 
 data class MoireResult(val tiles: List<MoireTile>, val testedTiles: Int,
-    val algorithmVersion: String = "local-chroma-dual-spectrum-v6") {
+    val algorithmVersion: String = "local-chroma-dual-spectrum-v7") {
     // Repeated chroma in several spatial cells is a cue, including straight color stripes.
     // A single image cannot establish whether those stripes belong to the source content.
-    val isSuspected: Boolean get() = hasIndependentMoireSupport(tiles)
+    val isLocalSuspected: Boolean get() = hasIndependentWeakMoirePair(tiles)
+    val isSuspected: Boolean get() = hasIndependentMoireSupport(tiles) || isLocalSuspected
+}
+
+/** Local, low-contrast anomaly cue: two separate dual-spectrum windows with compatible
+ * spacing. It does not promote one noisy tile or reuse two overlapping views of one patch.
+ * The realtime wrapper separately requires repeat complete-frame verdicts.
+ */
+internal fun hasIndependentWeakMoirePair(tiles: List<MoireTile>): Boolean {
+    val weak=tiles.filter {it.evidenceMethod=="dual-chroma-spectrum-weak" &&
+        it.correlation>=.95 && (it.spectralConcentration ?: 0.0)>=.60}
+    for(i in weak.indices) for(j in i+1 until weak.size) {
+        val a=weak[i];val b=weak[j]
+        val separate=a.x+a.size<=b.x || b.x+b.size<=a.x || a.y+a.size<=b.y || b.y+b.size<=a.y
+        if(separate && maxOf(a.recurrenceDisplacementPixels,b.recurrenceDisplacementPixels)/
+            minOf(a.recurrenceDisplacementPixels,b.recurrenceDisplacementPixels)<=1.8) return true
+    }
+    return false
 }
 
 fun detectMoire(image: Bitmap): MoireResult {
@@ -36,7 +53,14 @@ internal fun analyzeMoireTiles(width: Int, height: Int, readTile: PixelTileReade
     // An independent denser pass recovers small/curved color regions after nuisance rejection.
     // Do not pool votes across grids: an overlapping view of one texture is still one source.
     val secondary=analyzeMoireGrid(width,height,6,readTile)
-    return (if(secondary.isSuspected) secondary else primary).copy(testedTiles=52)
+    if(secondary.isSuspected) return secondary.copy(testedTiles=52)
+    // A weak fine-color candidate can lie between the coarse photo-grid positions.
+    // Verify more native fine windows only in that case; never pool spatial votes across grids.
+    if((primary.tiles+secondary.tiles).any {it.evidenceMethod=="dual-chroma-spectrum-weak"}) {
+        val fine=analyzeMoireCells(width,height,8,IntArray(64){it},intArrayOf(16,32,64),readTile)
+        return (if(fine.isSuspected) fine else listOf(primary,secondary,fine).maxBy {it.tiles.size}).copy(testedTiles=116)
+    }
+    return (if(secondary.tiles.size>primary.tiles.size) secondary else primary).copy(testedTiles=52)
 }
 
 private fun analyzeMoireGrid(width: Int,height: Int,grid: Int,readTile: PixelTileReader): MoireResult {
@@ -46,7 +70,7 @@ private fun analyzeMoireGrid(width: Int,height: Int,grid: Int,readTile: PixelTil
 /** Same photo predicates, but a bounded caller-selected subset of cells/scales for live use. */
 internal fun analyzeMoireCells(width: Int,height: Int,grid: Int,cells: IntArray,sizes: IntArray,
     readTile: PixelTileReader): MoireResult {
-    require(grid in 2..6 && cells.all { it in 0 until grid*grid } && cells.distinct().size==cells.size)
+    require(grid in 2..8 && cells.all { it in 0 until grid*grid } && cells.distinct().size==cells.size)
     require(sizes.isNotEmpty() && sizes.all { it in listOf(16,32,64,128) && it<=width && it<=height })
     val tiles = mutableListOf<MoireTile>()
     val directions = listOf(0 to 1, 1 to 0, 1 to 1, -1 to 1, 1 to 2, -1 to 2, 2 to 1, -2 to 1)
@@ -103,7 +127,7 @@ internal fun analyzeMoireCells(width: Int,height: Int,grid: Int,cells: IntArray,
             // Least-squares plane removes tint, shading and slow directional gradients.
             if(!geometry.remove(values,allFinite)) continue
             val normalizedRms=sqrt(values.sumOf { if(it.isFinite()) it*it else 0.0 }/valid)
-            if(normalizedRms<.65) continue
+            if(normalizedRms<.35) continue
             // A periodic denominator can turn a constant tint (R-G) into a periodic ratio.
             // Require recurrence in the absolute color difference as well. A single tile-mean
             // intensity puts it in comparable units without adding pixel-wise brightness waves.
@@ -111,7 +135,7 @@ internal fun analyzeMoireCells(width: Int,height: Int,grid: Int,cells: IntArray,
             for(i in absolute.indices) if(absolute[i].isFinite()) absolute[i]*=absoluteScale
             if(!geometry.remove(absolute,allFinite)) continue
             val absoluteRms=sqrt(absolute.sumOf { if(it.isFinite()) it*it else 0.0 }/valid)
-            if(absoluteRms<.65) continue
+            if(absoluteRms<.35) continue
             val recurrence=if(allFinite) MoireRecurrence(values,size,sampleStep) else null
             val rawRecurrence=if(allFinite) MoireRecurrence(absolute,size,sampleStep) else null
             if(normalizedRms>=1.5 && absoluteRms>=1.5) for (directionIndex in directions.indices) {

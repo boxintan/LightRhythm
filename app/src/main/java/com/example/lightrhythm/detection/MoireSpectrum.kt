@@ -24,7 +24,7 @@ internal fun analyzeMoireSpectrum(normalized: DoubleArray, absolute: DoubleArray
     val a=normalized.copyOf();val b=absolute.copyOf()
     removeQuadraticBackground(a,size);removeQuadraticBackground(b,size)
     val amplitude=rms(a);val rawAmplitude=rms(b)
-    if(minOf(amplitude,rawAmplitude)<.65 || maxOf(amplitude,rawAmplitude)>1.5) return null
+    if(minOf(amplitude,rawAmplitude)<.35 || maxOf(amplitude,rawAmplitude)>1.5) return null
     if(luminance!=null) {
         val light=luminance.copyOf();removeQuadraticBackground(light,size)
         if(amplitude<rms(light)*.25) return null

@@ -135,7 +135,7 @@ class RealtimeMoireMonitor(val config: RealtimeMoireConfig = RealtimeMoireConfig
             else -> RealtimeMoireStatus.NO_CLEAR_MOIRE
         }
         val result=RealtimeMoireResult(frame.timestampNs,frame.streamId,roi,status,
-            observed.second.tiles.map {TimedMoireTile(it,observed.first)},photo.testedTiles,52,true,frame.timestampNs,
+            observed.second.tiles.map {TimedMoireTile(it,observed.first)},photo.testedTiles,116,true,frame.timestampNs,
             reason,singleFrameResult=photo,heldAfterMiss=held,confirmationCount=count)
         lastScanTimestamp=frame.timestampNs;lastResult=result
         return result
@@ -143,5 +143,5 @@ class RealtimeMoireMonitor(val config: RealtimeMoireConfig = RealtimeMoireConfig
 
     private fun clearHistory() {decisions.clear();confirmed=false;negativeScans=0;lastPositive=null;lastResult=null;lastScanTimestamp=null}
     private fun empty(frame: LumaFrame,status: RealtimeMoireStatus,reason: RealtimeResetReason?=null)=
-        RealtimeMoireResult(frame.timestampNs,frame.streamId,frame.region,status,emptyList(),0,52,false,null,reason)
+        RealtimeMoireResult(frame.timestampNs,frame.streamId,frame.region,status,emptyList(),0,116,false,null,reason)
 }

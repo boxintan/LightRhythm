@@ -48,7 +48,7 @@ class AsyncMoireMonitor(
                 try {
                     val detected=try {analyze(frame)} catch (_: Exception) {
                         RealtimeMoireResult(frame.timestampNs,frame.streamId,frame.region,
-                            RealtimeMoireStatus.INSUFFICIENT_DATA,emptyList(),0,52,false,null)
+                            RealtimeMoireStatus.INSUFFICIENT_DATA,emptyList(),0,116,false,null)
                     }
                     if(!closed.get() && version==generation.get() && stream.get()==streamId) result.set(detected)
                 } finally {busy.set(false)}

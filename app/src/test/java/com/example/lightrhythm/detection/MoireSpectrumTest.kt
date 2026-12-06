@@ -77,6 +77,16 @@ class MoireSpectrumTest {
             assertNull(analyzeMoireSpectrum(noise,noise.copyOf(),size))
         }
     }
+    @Test fun localCueNeedsTwoIndependentCompatibleWeakSpectralWindows() {
+        fun tile(x:Int,period:Double=5.0)=MoireTile(x,0,16,"R-G",0,3,period,.99,
+            "dual-chroma-spectrum-weak",.72)
+        assertFalse(MoireResult(listOf(tile(0)),16).isSuspected)
+        assertFalse(MoireResult(listOf(tile(0),tile(8)),16).isSuspected)
+        assertFalse(MoireResult(listOf(tile(0),tile(24,12.0)),16).isSuspected)
+        val local=MoireResult(listOf(tile(0),tile(24,5.8)),16)
+        assertTrue(local.isLocalSuspected);assertTrue(local.isSuspected)
+        assertFalse(MoireResult(listOf(tile(0).copy(correlation=.5),tile(24)),16).isSuspected)
+    }
     @Test fun liveMonitorDetectsFineCurvedChromaAcrossIndependentAreas() {
         val w=640;val h=360
         val pixels=IntArray(w*h) {
