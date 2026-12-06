@@ -18,10 +18,14 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.example.lightrhythm.detection.RealtimeMoireResult
+import com.example.lightrhythm.detection.AsyncMoireMonitor
+import com.example.lightrhythm.model.ArgbColorPixels
+import com.example.lightrhythm.model.LumaFrame
 import com.example.lightrhythm.model.RealtimeDetectionResult
 import com.example.lightrhythm.model.RollingLumaEvidence
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -55,6 +59,7 @@ internal class CurtainCameraSession(
     private val epoch = AtomicLong()
     private val frameIds = AtomicLong()
     private val lumaProbe = CurtainLumaProbe()
+    private val moireWorker = AsyncMoireMonitor()
     private val regionTracker = CurtainRegionTracker()
     private var trackedRevision = -1L
     private var trackedGeometry: FrameGeometry? = null
@@ -80,7 +85,7 @@ internal class CurtainCameraSession(
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .setResolutionSelector(
                         ResolutionSelector.Builder().setResolutionStrategy(
-                            ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
+                            ResolutionStrategy(Size(1280, 960), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
                         ).build(),
                     )
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -108,12 +113,19 @@ internal class CurtainCameraSession(
             val crop = Rect(image.cropRect)
             val rotation = image.imageInfo.rotationDegrees
             val timestamp = image.imageInfo.timestamp
-            val bitmap = boundPreview(image.toBitmap(), crop)
+            val source=image.toBitmap()
+            val original=if(crop==Rect(0,0,source.width,source.height)) source else
+                Bitmap.createBitmap(source,crop.left,crop.top,crop.width(),crop.height()).also {source.recycle()}
+            // Admit at most one background photo-detector job; copy native detail BEFORE
+            // downscaling/recycling the preview. Busy frames do not allocate another snapshot.
+            moireWorker.submit(timestamp,request) { nativeMoireSnapshot(original,timestamp,request) }
+            val bitmap = boundPreview(original)
             val geometry = FrameGeometry(bitmap.width, bitmap.height, rotation)
             val settings = regionRequest()
             val selection = selectRegion(settings, bitmap, geometry)
             val evidence = lumaProbe.inspect(bitmap, timestamp, request, selection.streamId,
-                selection.sensorRegion, settings.neutralSource)
+                selection.sensorRegion, settings.neutralSource,analyzeMoire=false,
+                moireOverride=moireWorker.latest(timestamp,request))
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry,
                 evidence.banding, selection, evidence.moire, evidence.rollingLuma)
         } catch (_: Exception) {
@@ -146,7 +158,8 @@ internal class CurtainCameraSession(
     fun isCurrent(frame: CameraFrame): Boolean = frame.sessionId == epoch.get()
 
     fun stop() {
-        epoch.incrementAndGet()
+        val next=epoch.incrementAndGet()
+        moireWorker.reset(next)
         val analyzer = analysis
         val photo = capture
         analyzer?.clearAnalyzer()
@@ -159,16 +172,29 @@ internal class CurtainCameraSession(
     fun close() {
         stop()
         worker.shutdown()
+        moireWorker.close()
     }
 
-    private fun boundPreview(source: Bitmap, crop: Rect): Bitmap {
-        val cropped = if (crop == Rect(0, 0, source.width, source.height)) source
-            else Bitmap.createBitmap(source, crop.left, crop.top, crop.width(), crop.height())
-        if (cropped !== source) source.recycle()
+    private fun boundPreview(cropped: Bitmap): Bitmap {
         val longest = max(cropped.width, cropped.height)
         if (longest <= 640) return cropped
         val scale = 640f / longest
         return Bitmap.createScaledBitmap(cropped, (cropped.width * scale).roundToInt(),
             (cropped.height * scale).roundToInt(), true).also { if (it !== cropped) cropped.recycle() }
     }
+}
+
+/** Owned color snapshot for the photo algorithm, capped at the photo preview's 1600 edge.
+ * Its unused Y validation plane is not computed; the moire path reads ARGB only.
+ */
+internal fun nativeMoireSnapshot(original: Bitmap,timestampNs: Long,streamId: Long): LumaFrame {
+    val edge=max(original.width,original.height)
+    val image=if(edge<=1600) original else Bitmap.createScaledBitmap(original,
+        (original.width*1600.0/edge).roundToInt(),(original.height*1600.0/edge).roundToInt(),true)
+    try {
+        val pixels=IntArray(image.width*image.height)
+        image.getPixels(pixels,0,image.width,0,0,image.width,image.height)
+        return LumaFrame(timestampNs,image.width,image.height,ByteBuffer.allocate(pixels.size),image.width,
+            streamId=streamId,color=ArgbColorPixels(pixels,image.width))
+    } finally {if(image!==original) image.recycle()}
 }

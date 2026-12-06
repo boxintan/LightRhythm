@@ -4,16 +4,13 @@ import com.example.lightrhythm.model.*
 import kotlin.math.abs
 
 data class RealtimeMoireConfig(
-    val grid: Int = 3,
-    val cellsPerScan: Int = 1,
-    val minScanIntervalNs: Long = 100_000_000,
+    val minScanIntervalNs: Long = 200_000_000,
     val maxEvidenceAgeNs: Long = 2_000_000_000,
-    val maxFrameGapNs: Long = 500_000_000,
+    val maxFrameGapNs: Long = 1_500_000_000,
     val minPositiveScans: Int = 2,
     val maxSceneDifference: Double = .12,
 ) {
     init {
-        require(grid in 3..4 && cellsPerScan in 1..3)
         require(minScanIntervalNs in 1..1_000_000_000L)
         require(maxEvidenceAgeNs in minScanIntervalNs..5_000_000_000L)
         require(maxFrameGapNs in 1..maxEvidenceAgeNs)
@@ -28,9 +25,8 @@ enum class RealtimeMoireStatus {
 
 data class TimedMoireTile(val tile: MoireTile, val timestampNs: Long)
 
-/** Original-preview observations only. Tiles are recent, not all measured on this frame.
- * NO_CLEAR_MOIRE requires complete recent cell coverage; SCANNING is not a clean verdict.
- * A straight recurring color texture can still be a candidate. No optical cause is diagnosed.
+/** Observations come from ONE analyzed original frame. Spatial votes are never pooled
+ * across frames. Confirmation only debounces recent complete photo-detector verdicts.
  */
 data class RealtimeMoireResult(
     val timestampNs: Long,
@@ -43,143 +39,109 @@ data class RealtimeMoireResult(
     val didScan: Boolean,
     val latestObservationTimestampNs: Long?,
     val resetReason: RealtimeResetReason? = null,
-    val algorithmVersion: String = "realtime-chroma-cells-v1",
+    val algorithmVersion: String = "shared-photo-moire-v2",
+    val singleFrameResult: MoireResult? = null,
+    val heldAfterMiss: Boolean = false,
+    val confirmationCount: Int = 0,
 ) {
     val isSuspected: Boolean get() = status == RealtimeMoireStatus.SUSPECTED_MOIRE
 }
 
-/**
- * Serial, bounded monitor of the ORIGINAL preview. Call before any color repair is applied.
- * Scans one 3x3 cell per scheduling tick, at native 16/32/64 px scales; no whole-image rescale.
- * Holds tile measurements/signatures only, never camera buffers. Not thread-safe.
+/** Same single-frame entry as detectMoire(Bitmap). The camera runs this on a separate
+ * bounded worker. This serial core never retains borrowed buffers after analyze returns.
  */
 class RealtimeMoireMonitor(val config: RealtimeMoireConfig = RealtimeMoireConfig()) {
     private data class Geometry(val width: Int, val height: Int, val roi: FrameRegion, val stream: Long, val color: String)
-    private data class Observation(val timestamp: Long, val tile: MoireTile?)
     private var geometry: Geometry? = null
     private var lastFrameTimestamp: Long? = null
     private var lastSignature: DoubleArray? = null
-    private var nextScanTimestamp = 0L
-    private var nextCell = 0
-    private var positiveScans = 0
-    private val cells = arrayOfNulls<Observation>(config.grid * config.grid)
+    private var lastScanTimestamp: Long? = null
+    private val decisions=ArrayDeque<Boolean>()
+    private var confirmed=false
+    private var negativeScans=0
+    private var lastPositive: Pair<Long,MoireResult>?=null
+    private var lastResult: RealtimeMoireResult? = null
     private var pendingReset: RealtimeResetReason? = RealtimeResetReason.START
 
     fun reset() {
-        clearEvidence()
-        geometry = null
-        lastFrameTimestamp = null
-        lastSignature = null
-        pendingReset = RealtimeResetReason.MANUAL
+        geometry=null;lastFrameTimestamp=null;lastSignature=null;lastScanTimestamp=null
+        clearHistory();pendingReset=RealtimeResetReason.MANUAL
     }
 
     fun analyze(frame: LumaFrame): RealtimeMoireResult {
         validateRealtimeFrame(frame)
-        val colorKey = when (val input = frame.color) {
-            is Yuv420ColorPlanes -> "${input.matrix}/${input.range}"
-            is RgbColorPlane -> "RGB"
+        val colorKey=when(val color=frame.color) {
+            is Yuv420ColorPlanes -> "${color.matrix}/${color.range}"
             is ArgbColorPixels -> "ARGB"
+            is RgbColorPlane -> "RGB"
             null -> "none"
         }
-        val key = Geometry(frame.width, frame.height, frame.region, frame.streamId, colorKey)
-        var reason = pendingReset
-        if (geometry != null && geometry != key) {
-            clearEvidence()
-            lastFrameTimestamp = null
-            lastSignature = null
-            reason = RealtimeResetReason.GEOMETRY_OR_STREAM_CHANGED
+        val key=Geometry(frame.width,frame.height,frame.region,frame.streamId,colorKey)
+        var reason=pendingReset
+        if(geometry!=null && geometry!=key) {
+            clearHistory();lastFrameTimestamp=null;lastSignature=null
+            reason=RealtimeResetReason.GEOMETRY_OR_STREAM_CHANGED
         }
-        val previous = lastFrameTimestamp
-        if (previous != null && frame.timestampNs <= previous) return result(frame, RealtimeMoireStatus.STALE_FRAME)
-        if (previous != null && frame.timestampNs - previous > config.maxFrameGapNs) {
-            clearEvidence()
-            lastSignature = null
-            reason = RealtimeResetReason.FRAME_GAP
+        val previous=lastFrameTimestamp
+        if(previous!=null && frame.timestampNs<=previous) return empty(frame,RealtimeMoireStatus.STALE_FRAME)
+        if(previous!=null && frame.timestampNs-previous>config.maxFrameGapNs) {
+            clearHistory();lastSignature=null;reason=RealtimeResetReason.FRAME_GAP
         }
-        geometry = key
-        lastFrameTimestamp = frame.timestampNs
-        pendingReset = null
-        val reader = realtimeColorReader(frame)
-        if (reader == null || frame.region.width < 256 || frame.region.height < 256) {
-            clearEvidence()
-            lastSignature = null
-            return result(frame, if (reader == null) RealtimeMoireStatus.NO_COLOR_DATA else RealtimeMoireStatus.INSUFFICIENT_DATA,
-                resetReason = reason)
+        geometry=key;lastFrameTimestamp=frame.timestampNs;pendingReset=null
+        val reader=realtimeColorReader(frame)
+        if(reader==null || frame.region.width<256 || frame.region.height<256) {
+            clearHistory();lastSignature=null
+            return empty(frame,if(reader==null) RealtimeMoireStatus.NO_COLOR_DATA else RealtimeMoireStatus.INSUFFICIENT_DATA,reason)
         }
-        val roi = frame.region
-        val signature = DoubleArray(8 * 8 * 3)
-        for (y in 0..7) for (x in 0..7) {
-            val pixel = reader(roi.left + ((x + .5) * roi.width / 8).toInt(),
-                roi.top + ((y + .5) * roi.height / 8).toInt())
-            val at = (y * 8 + x) * 3
-            signature[at] = ((pixel ushr 16) and 255) / 255.0
-            signature[at + 1] = ((pixel ushr 8) and 255) / 255.0
-            signature[at + 2] = (pixel and 255) / 255.0
+        val roi=frame.region
+        val signature=DoubleArray(192)
+        for(y in 0..7) for(x in 0..7) {
+            val p=reader(roi.left+((x+.5)*roi.width/8).toInt(),roi.top+((y+.5)*roi.height/8).toInt())
+            val at=(y*8+x)*3
+            signature[at]=(p ushr 16 and 255)/255.0
+            signature[at+1]=(p ushr 8 and 255)/255.0
+            signature[at+2]=(p and 255)/255.0
         }
-        val change = lastSignature?.let { old -> signature.indices.sumOf { abs(old[it] - signature[it]) } / signature.size } ?: 0.0
-        lastSignature = signature
-        if (change > config.maxSceneDifference) {
-            clearEvidence()
-            return result(frame, RealtimeMoireStatus.SCENE_CHANGED,
-                resetReason = RealtimeResetReason.SCENE_OR_EXPOSURE_CHANGED)
+        val change=lastSignature?.let {old->signature.indices.sumOf {abs(old[it]-signature[it])}/signature.size} ?: 0.0
+        lastSignature=signature
+        if(change>config.maxSceneDifference) {
+            clearHistory()
+            return empty(frame,RealtimeMoireStatus.SCENE_CHANGED,RealtimeResetReason.SCENE_OR_EXPOSURE_CHANGED)
         }
-        for (i in cells.indices) {
-            val observation = cells[i]
-            if (observation != null && frame.timestampNs - observation.timestamp > config.maxEvidenceAgeNs) cells[i] = null
+        val oldScan=lastScanTimestamp
+        if(oldScan!=null && frame.timestampNs-oldScan<config.minScanIntervalNs) {
+            val old=lastResult
+            if(old!=null && frame.timestampNs-oldScan<=config.maxEvidenceAgeNs)
+                return old.copy(timestampNs=frame.timestampNs,didScan=false,resetReason=reason)
         }
-        if (!hasIndependentMoireSupport(activeTiles().map { it.tile })) positiveScans = 0
-        if (nextScanTimestamp == 0L && cells.all { it == null }) nextScanTimestamp = frame.timestampNs
-        if (frame.timestampNs < nextScanTimestamp) return snapshot(frame, false, reason)
-        val selected = IntArray(config.cellsPerScan) { (nextCell + it) % cells.size }
-        val scan = analyzeMoireCells(roi.width, roi.height, config.grid, selected, intArrayOf(16, 32, 64)) { left, top, width, height, out ->
-            for (y in 0 until height) for (x in 0 until width) out[y * width + x] = reader(roi.left + left + x, roi.top + top + y)
-        }
-        // Each cell contributes at most one vote. Reconstruct its tile positions for all scales.
-        for (cell in selected) {
-            val gx = cell % config.grid; val gy = cell / config.grid
-            val tile = scan.tiles.firstOrNull { tile ->
-                tile.x == ((roi.width - tile.size) * (gx + .5) / config.grid).toInt() &&
-                    tile.y == ((roi.height - tile.size) * (gy + .5) / config.grid).toInt()
-            }?.let { it.copy(x = it.x + roi.left, y = it.y + roi.top) }
-            cells[cell] = Observation(frame.timestampNs, tile)
-        }
-        nextCell = (nextCell + selected.size) % cells.size
-        // Advance the time grid rather than drifting by one extra camera frame on rounding.
-        nextScanTimestamp = maxOf(addClamped(nextScanTimestamp, config.minScanIntervalNs),
-            addClamped(frame.timestampNs, config.minScanIntervalNs / 2))
-        val supported = hasIndependentMoireSupport(activeTiles().map { it.tile })
-        positiveScans = if (supported) minOf(config.minPositiveScans, positiveScans + 1) else 0
-        return snapshot(frame, true, reason)
-    }
-
-    private fun activeTiles(): List<TimedMoireTile> = cells.mapNotNull { observation ->
-        observation?.tile?.let { TimedMoireTile(it, observation.timestamp) }
-    }
-
-    private fun snapshot(frame: LumaFrame, didScan: Boolean, reason: RealtimeResetReason?): RealtimeMoireResult {
-        val tiles = activeTiles()
-        val support = hasIndependentMoireSupport(tiles.map { it.tile })
-        val tested = cells.count { it != null }
-        val status = when {
-            support && positiveScans >= config.minPositiveScans -> RealtimeMoireStatus.SUSPECTED_MOIRE
-            tiles.isNotEmpty() -> RealtimeMoireStatus.SPATIAL_CANDIDATE
-            tested < cells.size -> RealtimeMoireStatus.SCANNING
+        // Exact photo selection of positions/scales, pixel validity and single-frame rules.
+        val photo=analyzeMoireTiles(roi.width,roi.height) {left,top,width,height,out->
+            for(y in 0 until height) for(x in 0 until width) out[y*width+x]=reader(roi.left+left+x,roi.top+top+y)
+        }.let {r->r.copy(tiles=r.tiles.map {it.copy(x=it.x+roi.left,y=it.y+roi.top)})}
+        decisions.addLast(photo.isSuspected)
+        while(decisions.size>maxOf(3,config.minPositiveScans+1)) decisions.removeFirst()
+        negativeScans=if(photo.isSuspected) 0 else negativeScans+1
+        if(photo.isSuspected) lastPositive=frame.timestampNs to photo
+        val count=decisions.count {it}
+        if(!confirmed && count>=config.minPositiveScans) confirmed=true
+        val lastPositiveAt=lastPositive?.first
+        if(negativeScans>=2 || lastPositiveAt==null ||
+            frame.timestampNs-lastPositiveAt>minOf(config.maxEvidenceAgeNs,750_000_000)) confirmed=false
+        val held=confirmed && !photo.isSuspected
+        val observed=if(held) lastPositive!! else frame.timestampNs to photo
+        val status=when {
+            confirmed -> RealtimeMoireStatus.SUSPECTED_MOIRE
+            photo.tiles.isNotEmpty() -> RealtimeMoireStatus.SPATIAL_CANDIDATE
             else -> RealtimeMoireStatus.NO_CLEAR_MOIRE
         }
-        return RealtimeMoireResult(frame.timestampNs, frame.streamId, frame.region, status, tiles,
-            tested, cells.size, didScan, cells.filterNotNull().maxOfOrNull { it.timestamp }, reason)
+        val result=RealtimeMoireResult(frame.timestampNs,frame.streamId,roi,status,
+            observed.second.tiles.map {TimedMoireTile(it,observed.first)},photo.testedTiles,116,true,frame.timestampNs,
+            reason,singleFrameResult=photo,heldAfterMiss=held,confirmationCount=count)
+        lastScanTimestamp=frame.timestampNs;lastResult=result
+        return result
     }
 
-    private fun result(frame: LumaFrame, status: RealtimeMoireStatus, resetReason: RealtimeResetReason? = null) =
-        RealtimeMoireResult(frame.timestampNs, frame.streamId, frame.region, status, emptyList(),
-            0, cells.size, false, null, resetReason)
-
-    private fun clearEvidence() {
-        cells.fill(null)
-        nextCell = 0
-        nextScanTimestamp = 0L
-        positiveScans = 0
-    }
-
-    private fun addClamped(value: Long, delta: Long): Long = if (value > Long.MAX_VALUE - delta) Long.MAX_VALUE else value + delta
+    private fun clearHistory() {decisions.clear();confirmed=false;negativeScans=0;lastPositive=null;lastResult=null;lastScanTimestamp=null}
+    private fun empty(frame: LumaFrame,status: RealtimeMoireStatus,reason: RealtimeResetReason?=null)=
+        RealtimeMoireResult(frame.timestampNs,frame.streamId,frame.region,status,emptyList(),0,116,false,null,reason)
 }

@@ -41,12 +41,12 @@ class CurtainMoirePipelineTest {
                 assertEquals(i * 110_000_000L, result.moire.timestampNs)
                 assertNull(result.moire.resetReason.takeIf { i > 0 })
                 suspected = suspected || result.moire.isSuspected
-                if (i >= 8) assertEquals(9, result.moire.testedCells)
+                assertEquals(result.moire.singleFrameResult?.testedTiles,result.moire.testedCells)
             }
             assertTrue("Fine original chroma never reached the monitor", suspected)
             assertTrue(source.sameAs(before))
             val restarted = probe.inspect(source, 1_400_000_000L, 42, 99, null, false).moire
-            assertEquals(1, restarted.testedCells)
+            assertEquals(restarted.singleFrameResult?.testedTiles,restarted.testedCells)
             assertFalse(restarted.isSuspected)
         } finally { before.recycle(); source.recycle() }
     }
