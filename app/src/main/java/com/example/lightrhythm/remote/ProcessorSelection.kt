@@ -18,4 +18,5 @@ internal fun selectPhotoProcessor(
 internal fun clientFor(config: RemoteRepairConfig): RemoteRepairClient = when (config.provider) {
     RemoteRepairProvider.OPENAI -> OpenAiCompatibleClient(config)
     RemoteRepairProvider.VOLCENGINE -> VolcengineImageClient(config)
+    RemoteRepairProvider.QWEN -> QwenImageClient(config)
 }

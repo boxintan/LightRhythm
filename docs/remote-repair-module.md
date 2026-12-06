@@ -40,6 +40,7 @@ remoteRepairModel=doubao-seedream-5-0-pro-260628
 | provider | 请求形状 |
 | --- | --- |
 | `volcengine` | `POST {baseUrl}/images/generations`，JSON，`image` 传 `data:image/jpeg;base64,...` |
+| `qwen` | `POST {baseUrl}/api/v1/services/aigc/multimodal-generation/generation`，`input.messages` 里放 image + text；返回图片 URL，客户端再下载 |
 | `openai`（默认） | `POST {baseUrl}/images/edits`，multipart |
 
 ## CI 发布包临时带 key
@@ -50,8 +51,9 @@ remoteRepairModel=doubao-seedream-5-0-pro-260628
 | 名称 | 类型 | 说明 |
 | --- | --- | --- |
 | `REMOTE_REPAIR_API_KEY` | Secret | 必填；不配置则只构建本地算法版 |
-| `REMOTE_REPAIR_BASE_URL` | Variable | 可选，默认 `https://ark.cn-beijing.volces.com/api/v3` |
-| `REMOTE_REPAIR_MODEL` | Variable | 可选，默认 `doubao-seedream-5-0-pro-260628` |
+| `REMOTE_REPAIR_PROVIDER` | Variable | 可选，`volcengine`（默认）或 `qwen` |
+| `REMOTE_REPAIR_BASE_URL` | Variable | 可选，按 provider 取默认值 |
+| `REMOTE_REPAIR_MODEL` | Variable | 可选；`qwen` 默认 `qwen-image-3.0-pro`，`volcengine` 默认 `doubao-seedream-5-0-pro-260628` |
 
 配置入口：仓库 Settings → Secrets and variables → Actions。
 
@@ -107,8 +109,8 @@ Ark 侧的关键约束（2026-12-05 实测）：
 
 ## 验证范围
 
-- 单元测试 27 个：multipart 组装、b64/url 解析、异常响应、配置开关、端点拼接、
-  提示词自检、Ark 请求体与响应解析、JPEG 尺寸解析、尺寸换算
+- 单元测试 32 个：multipart 组装、b64/url 解析、异常响应、配置开关、端点拼接、
+  提示词自检、Ark 请求体与响应解析、Qwen 请求体与图片 URL 解析、JPEG 尺寸解析、尺寸换算
 - 与现有 App 代码的集成编译通过（Android 桩库）
 - **真实接口已跑通**：用 512×512 的合成横带图，经 `VolcengineImageClient` 实际调用
   `doubao-seedream-5-0-pro-260628`，返回可用 JPEG，横带被去除、矩形与圆形位置不变，

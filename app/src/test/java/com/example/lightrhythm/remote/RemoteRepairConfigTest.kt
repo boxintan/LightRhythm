@@ -40,6 +40,18 @@ class RemoteRepairConfigTest {
     }
 
     @Test
+    fun buildsTheQwenMultimodalEndpoint() {
+        assertEquals(
+            "https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation",
+            RemoteRepairConfig(
+                baseUrl = "https://cn-beijing.maas.qianwenaiapi.com/",
+                apiKey = "k",
+                provider = RemoteRepairProvider.QWEN,
+            ).multimodalUrl,
+        )
+    }
+
+    @Test
     fun thePromptIsIndependentOfTheDetector() {
         val prompt = RemoteRepairConfig().promptText()
 

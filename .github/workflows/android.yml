@@ -46,6 +46,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           REMOTE_REPAIR_API_KEY: ${{ secrets.REMOTE_REPAIR_API_KEY }}
+          REMOTE_REPAIR_PROVIDER: ${{ vars.REMOTE_REPAIR_PROVIDER }}
           REMOTE_REPAIR_BASE_URL: ${{ vars.REMOTE_REPAIR_BASE_URL }}
           REMOTE_REPAIR_MODEL: ${{ vars.REMOTE_REPAIR_MODEL }}
         run: |
@@ -53,12 +54,23 @@ jobs:
             echo 'REMOTE_REPAIR_API_KEY is not set; this preview uses the local algorithms only.'
             exit 0
           fi
+          provider="${REMOTE_REPAIR_PROVIDER:-volcengine}"
+          case "$provider" in
+            qwen|dashscope|bailian|aliyun|maas)
+              default_base='https://cn-beijing.maas.qianwenaiapi.com'
+              default_model='qwen-image-3.0-pro'
+              ;;
+            *)
+              default_base='https://ark.cn-beijing.volces.com/api/v3'
+              default_model='doubao-seedream-5-0-pro-260628'
+              ;;
+          esac
           umask 077
           {
-            echo 'remoteRepairProvider=volcengine'
-            echo "remoteRepairBaseUrl=${REMOTE_REPAIR_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}"
+            echo "remoteRepairProvider=$provider"
+            echo "remoteRepairBaseUrl=${REMOTE_REPAIR_BASE_URL:-$default_base}"
             echo "remoteRepairApiKey=$REMOTE_REPAIR_API_KEY"
-            echo "remoteRepairModel=${REMOTE_REPAIR_MODEL:-doubao-seedream-5-0-pro-260628}"
+            echo "remoteRepairModel=${REMOTE_REPAIR_MODEL:-$default_model}"
           } > local.properties
           echo 'Cloud repair enabled for this preview build.'
       - name: Build APK and run unit tests

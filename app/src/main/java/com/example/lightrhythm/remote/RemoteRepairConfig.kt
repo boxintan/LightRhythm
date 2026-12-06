@@ -8,6 +8,9 @@ internal enum class RemoteRepairProvider {
 
     /** Volcengine Ark JSON `{baseUrl}/images/generations`. */
     VOLCENGINE,
+
+    /** DashScope-style multimodal generation used by Qwen-Image. */
+    QWEN,
 }
 
 /**
@@ -38,6 +41,10 @@ internal data class RemoteRepairConfig(
     val generationsUrl: String
         get() = baseUrl.trimEnd('/') + "/images/generations"
 
+    /** Endpoint for the DashScope-style Qwen-Image multimodal API. */
+    val multimodalUrl: String
+        get() = baseUrl.trimEnd('/') + "/api/v1/services/aigc/multimodal-generation/generation"
+
     /**
      * The instruction sent to the model.
      *
@@ -58,6 +65,7 @@ internal data class RemoteRepairConfig(
 
         const val DEFAULT_OPENAI_MODEL = "gpt-image-1"
         const val DEFAULT_VOLCENGINE_MODEL = "doubao-seedream-5-0-pro-260628"
+        const val DEFAULT_QWEN_MODEL = "qwen-image-3.0-pro"
 
         fun fromBuildConfig(): RemoteRepairConfig {
             val provider = providerFrom(BuildConfig.REMOTE_REPAIR_PROVIDER)
@@ -65,10 +73,10 @@ internal data class RemoteRepairConfig(
                 baseUrl = BuildConfig.REMOTE_REPAIR_BASE_URL,
                 apiKey = BuildConfig.REMOTE_REPAIR_API_KEY,
                 model = BuildConfig.REMOTE_REPAIR_MODEL.ifBlank {
-                    if (provider == RemoteRepairProvider.VOLCENGINE) {
-                        DEFAULT_VOLCENGINE_MODEL
-                    } else {
-                        DEFAULT_OPENAI_MODEL
+                    when (provider) {
+                        RemoteRepairProvider.VOLCENGINE -> DEFAULT_VOLCENGINE_MODEL
+                        RemoteRepairProvider.QWEN -> DEFAULT_QWEN_MODEL
+                        RemoteRepairProvider.OPENAI -> DEFAULT_OPENAI_MODEL
                     }
                 },
                 provider = provider,
@@ -78,6 +86,7 @@ internal data class RemoteRepairConfig(
         private fun providerFrom(raw: String): RemoteRepairProvider =
             when (raw.trim().lowercase()) {
                 "volcengine", "volces", "ark", "doubao" -> RemoteRepairProvider.VOLCENGINE
+                "qwen", "dashscope", "bailian", "aliyun", "maas" -> RemoteRepairProvider.QWEN
                 else -> RemoteRepairProvider.OPENAI
             }
     }
