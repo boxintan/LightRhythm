@@ -13,6 +13,7 @@ class QwenImageProtocolTest {
             model = "qwen-image-3.0-pro",
             prompt = "修复横纹",
             imageDataUri = "data:image/jpeg;base64,AAA",
+            size = "1600*1200",
         )
 
         assertTrue(body.contains("\"model\":\"qwen-image-3.0-pro\""))
@@ -20,6 +21,8 @@ class QwenImageProtocolTest {
         assertTrue(body.contains("\"content\":[{\"image\":\"data:image/jpeg;base64,AAA\"},{\"text\":\"修复横纹\"}]"))
         assertTrue(body.contains("\"prompt_extend\":true"))
         assertTrue(body.contains("\"watermark\":false"))
+        assertTrue(body.contains("\"size\":\"1600*1200\""))
+        assertEquals("the JSON must be balanced", body.count { it == '{' }, body.count { it == '}' })
     }
 
     @Test

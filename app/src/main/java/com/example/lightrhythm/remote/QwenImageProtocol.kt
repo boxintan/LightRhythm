@@ -17,6 +17,7 @@ internal object QwenImageProtocol {
         model: String,
         prompt: String,
         imageDataUri: String,
+        size: String? = null,
         promptExtend: Boolean = true,
     ): String = buildString {
         append('{')
@@ -26,7 +27,9 @@ internal object QwenImageProtocol {
         append("{\"text\":").append(ImageApiJson.quoted(prompt)).append("}")
         append("]}]},")
         append("\"parameters\":{\"prompt_extend\":").append(promptExtend)
-        append(",\"watermark\":false}")
+        append(",\"watermark\":false")
+        size?.let { append(",\"size\":").append(ImageApiJson.quoted(it)) }
+        append('}')
         append('}')
     }
 

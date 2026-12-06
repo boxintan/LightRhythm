@@ -27,13 +27,15 @@ internal class QwenImageClient(
                 model = config.model,
                 prompt = config.promptText(),
                 imageDataUri = ImageDataUri.jpeg(image),
+                size = JpegSize.parse(image)?.let { QwenSize.fit(it.width, it.height) },
             )
 
             val connection = (URL(config.multimodalUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 20_000
-                readTimeout = config.timeoutMillis
+                // prompt_extend can push a 2K edit close to two minutes; give it room.
+                readTimeout = maxOf(config.timeoutMillis, 300_000)
                 setRequestProperty("Authorization", "Bearer ${config.apiKey}")
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
