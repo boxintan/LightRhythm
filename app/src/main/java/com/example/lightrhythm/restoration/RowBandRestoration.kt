@@ -10,27 +10,37 @@ import kotlin.math.ln
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-internal data class ColorBandCorrection(val blue: FloatArray, val red: FloatArray, val luma: FloatArray?)
+internal data class ColorBandCorrection(
+    val blue: FloatArray, val red: FloatArray, val luma: FloatArray?, val columns: Boolean,
+)
 internal data class LumaCorrection(val gains: FloatArray, val columns: Boolean, val score: Float)
 
 private const val STRIPS = 5
 
-/** Nonperiodic, dominant-surface row model inspired by Flicker Suppressor (Apache-2.0). */
-internal fun AnalysisImage.colorBands(surface: BooleanArray): ColorBandCorrection? {
+/** Nonperiodic, dominant-surface band model inspired by Flicker Suppressor (Apache-2.0). */
+internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): ColorBandCorrection? {
     if (surface.count { it } < y.size / 8) return null
-    val minX = (0 until width).firstOrNull { x -> (0 until height).count { surface[it * width + x] } >= height / 8 }
-        ?: return null
-    val maxX = (minX until width).last { x -> (0 until height).count { surface[it * width + x] } >= height / 8 } + 1
-    val profiles = Array(STRIPS) { Array(3) { FloatArray(height) { Float.NaN } } }
-    val leftScratch = FloatArray(width)
-    val rightScratch = FloatArray(width)
-    val luminanceScratch = FloatArray(width)
-    for (row in 0 until height) for (strip in 0 until STRIPS) {
-        val start = minX + (maxX - minX) * strip / STRIPS
-        val end = minX + (maxX - minX) * (strip + 1) / STRIPS
+    val alongCount = if (columns) width else height
+    val acrossCount = if (columns) height else width
+    val alongStride = if (columns) 1 else width
+    val acrossStride = if (columns) width else 1
+    val supported = IntArray(acrossCount)
+    for (line in 0 until alongCount) for (across in 0 until acrossCount) {
+        if (surface[line * alongStride + across * acrossStride]) supported[across]++
+    }
+    val minAcross = supported.indexOfFirst { it >= alongCount / 8 }
+    if (minAcross < 0) return null
+    val maxAcross = supported.indexOfLast { it >= alongCount / 8 } + 1
+    val profiles = Array(STRIPS) { Array(3) { FloatArray(alongCount) { Float.NaN } } }
+    val blueScratch = FloatArray(acrossCount)
+    val redScratch = FloatArray(acrossCount)
+    val luminanceScratch = FloatArray(acrossCount)
+    for (line in 0 until alongCount) for (strip in 0 until STRIPS) {
+        val start = minAcross + (maxAcross - minAcross) * strip / STRIPS
+        val end = minAcross + (maxAcross - minAcross) * (strip + 1) / STRIPS
         var count = 0
-        for (x in start until end) {
-            val i = row * width + x
+        for (across in start until end) {
+            val i = line * alongStride + across * acrossStride
             if (!surface[i] || maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > 69f) continue
             luminanceScratch[count++] = y[i]
         }
@@ -38,67 +48,86 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray): ColorBandCorrectio
         Arrays.sort(luminanceScratch, 0, count)
         // Favor the brighter background over text, table fill and dark foreground occluders.
         val floor = luminanceScratch[count * 3 / 5] - 6f
-        profiles[strip][2][row] = luminanceScratch[count * 3 / 4]
+        profiles[strip][2][line] = luminanceScratch[count * 3 / 4]
         count = 0
-        for (x in start until end) {
-            val i = row * width + x
+        for (across in start until end) {
+            val i = line * alongStride + across * acrossStride
             if (!surface[i] || y[i] < floor ||
                 maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > 69f) continue
-            leftScratch[count] = blue[i]
-            rightScratch[count++] = red[i]
+            blueScratch[count] = blue[i]
+            redScratch[count++] = red[i]
         }
-        Arrays.sort(leftScratch, 0, count)
-        Arrays.sort(rightScratch, 0, count)
-        profiles[strip][0][row] = leftScratch[count / 2]
-        profiles[strip][1][row] = rightScratch[count / 2]
+        Arrays.sort(blueScratch, 0, count)
+        Arrays.sort(redScratch, 0, count)
+        profiles[strip][0][line] = blueScratch[count / 2]
+        profiles[strip][1][line] = redScratch[count / 2]
     }
-    val valid = BooleanArray(height) { row -> profiles.count { it[0][row].isFinite() } >= 3 }
-    if (valid.count { it } < height / 3) return null
-    val radius = maxOf(2, height / 75)
+    val valid = BooleanArray(alongCount) { line -> profiles.count { it[0][line].isFinite() } >= 3 }
+    if (valid.count { it } < alongCount / 3) return null
+    val radius = maxOf(2, alongCount / 75)
     val traces = profiles.map { sides -> sides.map { channel ->
-        val weights = BooleanArray(height) { valid[it] && channel[it].isFinite() }
-        if (weights.count { it } < height / 4) FloatArray(height) { Float.NaN }
+        val weights = BooleanArray(alongCount) { valid[it] && channel[it].isFinite() }
+        if (weights.count { it } < alongCount / 4) FloatArray(alongCount) { Float.NaN }
         else residual(channel, weights, radius)
     } }
     val merged = Array(3) { channel ->
-        FloatArray(height) { row ->
-            val votes = traces.mapNotNull { it[channel][row].takeIf(Float::isFinite) }.sorted()
+        FloatArray(alongCount) { line ->
+            val votes = traces.mapNotNull { it[channel][line].takeIf(Float::isFinite) }.sorted()
             if (votes.size >= 3) votes[votes.size / 2] else 0f
         }
     }
+    val amplitudes = FloatArray(2) { rms(merged[it], valid) }
     var support = 0
     for (strip in traces) {
         if ((0..1).any { channel ->
-                rms(merged[channel], valid) >= 2.4f &&
+                amplitudes[channel] >= 2.4f &&
                     correlation(merged[channel], strip[channel], valid) > .72f
             }) support++
     }
-    if (support < 3) return null
-    val strongestChannel = if (rms(merged[0], valid) >= rms(merged[1], valid)) 0 else 1
+    // The alternate axis needs another strip of agreement before it can modify the preview.
+    if (support < (if (columns) 4 else 3)) return null
+    val strongestChannel = if (amplitudes[0] >= amplitudes[1]) 0 else 1
     val strongest = merged[strongestChannel]
     if (strongest.max() < 2f || strongest.min() > -2f) return null
-    val stripWidth = (maxX - minX).toFloat() / STRIPS
-    val positions = FloatArray(width) { ((it + .5f - minX) / stripWidth - .5f).coerceIn(0f, STRIPS - 1f) }
+    if (columns) {
+        // Check the unsmoothed profile so a real column boundary cannot become a soft wave in the fit.
+        val raw = FloatArray(alongCount) { line ->
+            val votes = profiles.mapNotNull { it[strongestChannel][line].takeIf(Float::isFinite) }.sorted()
+            if (votes.size >= 4) votes[votes.size / 2] else Float.NaN
+        }
+        val abruptThreshold = maxOf(4f, .55f * amplitudes[strongestChannel])
+        var variation = 0f
+        var abruptVariation = 0f
+        for (i in 1 until raw.size) {
+            val step = abs(raw[i] - raw[i - 1])
+            if (!step.isFinite()) continue
+            variation += step
+            if (step >= abruptThreshold) abruptVariation += step
+        }
+        if (variation <= 0f || abruptVariation > .38f * variation) return null
+    }
+    val stripWidth = (maxAcross - minAcross).toFloat() / STRIPS
+    val positions = FloatArray(acrossCount) { ((it + .5f - minAcross) / stripWidth - .5f).coerceIn(0f, STRIPS - 1f) }
     fun correctionPlane(channel: Int, limit: Float): FloatArray {
         val common = merged[channel]
         val local = traces.map { it[channel] }
         val trusted = local.map { ramp(correlation(common, it, valid), .68f, .90f) }
         val values = FloatArray(width * height)
         val nodes = FloatArray(STRIPS)
-        for (row in 0 until height) {
-            if (!valid[row]) continue
-            val base = common[row]
+        for (line in 0 until alongCount) {
+            if (!valid[line]) continue
+            val base = common[line]
             val localLimit = 1.2f + .72f * abs(base)
             for (strip in nodes.indices) {
-                val estimate = local[strip][row]
+                val estimate = local[strip][line]
                 val delta = if (estimate.isFinite()) (estimate - base).coerceIn(-localLimit, localLimit) else 0f
                 nodes[strip] = -(base + .85f * trusted[strip] * delta).coerceIn(-limit, limit) * .92f
             }
-            for (x in 0 until width) {
-                val position = positions[x]
+            for (across in 0 until acrossCount) {
+                val position = positions[across]
                 val left = floor(position).toInt()
                 val next = minOf(left + 1, STRIPS - 1)
-                values[row * width + x] = nodes[left] + (nodes[next] - nodes[left]) * (position - left)
+                values[line * alongStride + across * acrossStride] = nodes[left] + (nodes[next] - nodes[left]) * (position - left)
             }
         }
         return values
@@ -110,9 +139,9 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray): ColorBandCorrectio
             sign * correlation(strip[strongestChannel], strip[2], valid) > .48f
         } >= 4) {
         val amount = (lumaCorrelation * rms(merged[2], valid) / rms(strongest, valid)).coerceIn(-.6f, .6f)
-        FloatArray(height) { -(strongest[it] * amount).coerceIn(-10f, 10f) * .82f }
+        FloatArray(alongCount) { -(strongest[it] * amount).coerceIn(-10f, 10f) * .82f }
     } else null
-    return ColorBandCorrection(correctionPlane(0, 43f), correctionPlane(1, 37f), luma)
+    return ColorBandCorrection(correctionPlane(0, 43f), correctionPlane(1, 37f), luma, columns)
 }
 
 internal fun AnalysisImage.lumaBands(acrossColumns: Boolean, requireTextureDiversity: Boolean): LumaCorrection? {

@@ -26,6 +26,7 @@ object ArtifactRestoration {
         analysisLimit: Int = 384,
         lumaAcrossColumns: Boolean = true,
         parallelRows: Boolean = false,
+        colorAcrossColumns: Boolean = false,
     ): RestorationResult? {
         require(width in 1..8192 && height in 1..8192 && pixels.size == width * height)
         require(analysisLimit in 128..640)
@@ -33,15 +34,18 @@ object ArtifactRestoration {
         val image = AnalysisImage.create(pixels, width, height, analysisLimit, region)
         val surface = image.surface()
         val planes = mode == RestorationMode.AUTO
-        val rowColor = if (planes || mode == RestorationMode.COLOR_BANDS) image.colorBands(surface) else null
+        val bandColor = if (planes || mode == RestorationMode.COLOR_BANDS) {
+            image.colorBands(surface, columns = false) ?:
+                if (colorAcrossColumns) image.colorBands(surface, columns = true) else null
+        } else null
         val luma = if ((planes || mode == RestorationMode.LUMA_BANDS) && allowLuma) {
             image.lumaBands(lumaAcrossColumns, requireTextureDiversity = planes)
         } else null
         val moire = if (mode == RestorationMode.MOIRE || (planes && luma == null)) {
             image.moire(surface, requireEvidence = mode != RestorationMode.MOIRE, likely = moireEvidence,
-                requireHorizontalWaves = rowColor != null)
+                bandColumns = bandColor?.columns)
         } else null
-        val color = rowColor.takeIf { moire == null }
+        val color = bandColor.takeIf { moire == null }
         val modes = buildList {
             if (color != null) add(RestorationMode.COLOR_BANDS)
             if (luma != null) add(RestorationMode.LUMA_BANDS)
@@ -52,12 +56,15 @@ object ArtifactRestoration {
         val gridX = Array(width) { axisSample(it, width, image.width) }
         val gridY = Array(height) { axisSample(it, height, image.height) }
 
+        val colorLuma = color?.luma?.takeIf { luma == null }
+        val colorColumns = color?.columns == true
+
         fun renderRows(rows: IntRange): Int {
             var changes = 0
             for (y in rows) {
                 val sy = gridY[y]
                 val rowGain = luma?.takeUnless { it.columns }?.gains?.sample(sy) ?: 1f
-                val colorLuma = if (luma == null) color?.luma?.sample(sy) ?: 0f else 0f
+                val rowColorLuma = if (colorColumns) 0f else colorLuma?.sample(sy) ?: 0f
                 for (x in 0 until width) {
                     val index = y * width + x
                     val pixel = pixels[index]
@@ -96,7 +103,8 @@ object ArtifactRestoration {
                         fineLuma = (moire.luma.sample(image.width, sx, sy) - fineWave) * local * edge * chromaWeight
                     }
                     val gain = if (luma?.columns == true) luma.gains.sample(sx) else rowGain
-                    val dy = y0 * (gain - 1f) * strength * regionWeight + colorLuma * chromaWeight + fineLuma
+                    val bandLuma = if (colorColumns) colorLuma?.sample(sx) ?: 0f else rowColorLuma
+                    val dy = y0 * (gain - 1f) * strength * regionWeight + bandLuma * chromaWeight + fineLuma
                     if (maxOf(abs(dy), abs(db * chromaWeight), abs(dr * chromaWeight)) < .45f) continue
                     rendered[index] = encode(y0 + dy, blue0 + db * chromaWeight, red0 + dr * chromaWeight)
                     if (rendered[index] != pixel) changes++

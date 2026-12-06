@@ -30,6 +30,33 @@ class ArtifactRestorationTest {
         assertArrayEquals(before, degraded)
     }
 
+    @Test fun previewRefitsBroadColorBandsAlongColumnsAsTheirPhaseChanges() {
+        val clean = scene { x, y -> slide(x, y).let { rgb(it, it, it) } }
+        for (phase in listOf(.2, .9, 2.1, 4.5, 5.7)) {
+            val degraded = scene { x, y ->
+                val gray = slide(x, y)
+                val wave = sin(2 * PI * x / width * 1.65 + phase)
+                rgb(gray + (10 * wave).roundToInt(), gray - (10 * wave).roundToInt(),
+                    gray + (26 * wave).roundToInt())
+            }
+            val repaired = requireNotNull(ArtifactRestoration.restore(
+                degraded, width, height, allowLuma = false, analysisLimit = 256, colorAcrossColumns = true,
+            ))
+            assertTrue(RestorationMode.COLOR_BANDS in repaired.modes)
+            assertTrue(error(repaired.pixels, clean) < error(degraded, clean) * .58)
+        }
+    }
+
+    @Test fun ordinaryColoredSidebarDoesNotTriggerTheAlternateBandAxis() {
+        val source = scene { x, y ->
+            val gray = slide(x, y)
+            if (x in 56..120 && gray > 150) rgb(gray - 20, gray + 2, gray - 6) else rgb(gray, gray, gray)
+        }
+        assertNull(ArtifactRestoration.restore(
+            source, width, height, allowLuma = false, analysisLimit = 256, colorAcrossColumns = true,
+        ))
+    }
+
     @Test fun curvedChromaSuppressionPreservesDarkText() {
         val clean = scene { x, y -> val gray = slide(x, y); rgb(gray, gray, gray) }
         val degraded = scene { x, y ->

@@ -9,7 +9,7 @@ internal data class MoireCorrection(
 
 /** Guided chroma reconstruction with luma correction limited to color-correlated waves. */
 internal fun AnalysisImage.moire(
-    surface: BooleanArray, requireEvidence: Boolean, likely: Boolean, requireHorizontalWaves: Boolean,
+    surface: BooleanArray, requireEvidence: Boolean, likely: Boolean, bandColumns: Boolean?,
 ): MoireCorrection? {
     if (surface.count { it } < y.size / 9) return null
     val radius = (maxOf(width, height) / 14).coerceAtLeast(5)
@@ -33,7 +33,7 @@ internal fun AnalysisImage.moire(
     }, width, height, maxOf(2, radius / 3))
     val active = activity.indices.count { surface[it] && activity[it] > 3.6f }
     if (requireEvidence && (active < y.size / 24 ||
-            !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, requireHorizontalWaves))) return null
+            !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, bandColumns))) return null
     if (active == 0 && activity.max() < 1.8f) return null
     val smallLuma = boxMean(y, width, height, 2)
     val edge = FloatArray(y.size) { abs(y[it] - smallLuma[it]) }
@@ -97,11 +97,11 @@ private fun AnalysisImage.moireLuma(
 /** A clean colored edge can produce a filter residual. Require repeated sign changes on smooth content. */
 private fun AnalysisImage.hasAlternatingChroma(
     blueLow: FloatArray, redLow: FloatArray, surface: BooleanArray, minChanges: Int,
-    horizontalOnly: Boolean,
+    bandColumns: Boolean?,
 ): Boolean {
     var votes = 0
     val step = maxOf(1, maxOf(width, height) / 160)
-    val axes = if (horizontalOnly) listOf(false) else listOf(false, true)
+    val axes = if (bandColumns == null) listOf(false, true) else listOf(bandColumns)
     for (columns in axes) {
         val lines = if (columns) width else height
         val length = if (columns) height else width

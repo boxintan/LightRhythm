@@ -23,6 +23,7 @@ internal fun restoreBitmap(
         pixels, source.width, source.height, mode, strength, region?.let { it::weight },
         allowLuma = allowLuma, moireEvidence = moireEvidence,
         analysisLimit = if (realtime) 256 else 384, lumaAcrossColumns = !sensorRows, parallelRows = realtime,
+        colorAcrossColumns = realtime,
     ) ?: return null
     return RestoredBitmap(
         Bitmap.createBitmap(outcome.pixels, source.width, source.height, Bitmap.Config.ARGB_8888),
