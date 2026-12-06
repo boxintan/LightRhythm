@@ -6,9 +6,9 @@
 
 | 模式 | 算法和参考 |
 | --- | --- |
-| 彩色横纹 | 在明亮连通区域分栏估计逐行色差，拟合缓变基线并合并一致的偏差。支持只有少数宽带的画面。参考 [Flicker Suppressor 的非周期表面校正](https://github.com/GianSegugio/flicker_suppressor/blob/main/DOCUMENTATION.md#101-dominant-surface-mode)。 |
-| 明暗频闪 | 在各栏的对数亮度剖面上确认共同周期，并用本帧重新拟合相位和增益。限制放大倍率，避开证据不足的单图。参考 [Flicker Suppressor 的分区残留校正](https://github.com/GianSegugio/flicker_suppressor/blob/main/DOCUMENTATION.md)。 |
-| 摩尔纹 | 在低分辨率色差图中用亮度引导滤波估计底色，根据局部纹理证据和亮度边缘限制混合强度。在纹理证据明确的平坦区域适度抑制伴随色纹的亮度波动。参考 [OpenCV 引导滤波源码](https://github.com/opencv/opencv_contrib/blob/4.x/modules/ximgproc/src/guided_filter.cpp) 和 [Capture One 的局部处理流程](https://support.captureone.com/hc/en-us/articles/360002615798-Reducing-Moir%C3%A9)。 |
+| 彩色横纹 | 在明亮连通区域分栏采样背景，拟合缓变基线。可信的分栏估计在横向插值，修正不同位置的色带幅度。多栏一致的色带伴随明暗变化时，补偿其中与色带相关的亮度分量。参考 [Flicker Suppressor 的非周期表面校正](https://github.com/GianSegugio/flicker_suppressor/blob/main/DOCUMENTATION.md#101-dominant-surface-mode)。 |
+| 明暗频闪 | 在各栏的对数亮度剖面上确认共同周期，用本帧拟合相位和增益。二、三次谐波得到多栏支持时会加入拟合，用于修复尖峰和宽窄不均的明暗带。参考 [Flicker Suppressor 的分区残留校正](https://github.com/GianSegugio/flicker_suppressor/blob/main/DOCUMENTATION.md)。 |
+| 摩尔纹 | 用亮度引导滤波估计底色。在出现色纹的平坦区域融合平滑底色，并估计与色纹相关的亮度残差。局部亮度方差和原图边缘限制细纹处理范围。参考 [OpenCV 引导滤波源码](https://github.com/opencv/opencv_contrib/blob/4.x/modules/ximgproc/src/guided_filter.cpp) 和 [Capture One 的局部处理流程](https://support.captureone.com/hc/en-us/articles/360002615798-Reducing-Moir%C3%A9)。 |
 
 实现位于 `restoration/`，不调用旧照片修复器或云端修复。强彩色内容边缘、低对比度或接近画面边界的重度摩尔纹可能仍有残留。单张照片上的真实重复纹理和频闪可能难以区分，因此自动亮度修复还检查分栏的背景差异。
 

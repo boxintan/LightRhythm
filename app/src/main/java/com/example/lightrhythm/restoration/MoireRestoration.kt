@@ -3,10 +3,11 @@ package com.example.lightrhythm.restoration
 import kotlin.math.abs
 
 internal data class MoireCorrection(
-    val blue: FloatArray, val red: FloatArray, val weight: FloatArray, val luma: FloatArray,
+    val blue: FloatArray, val red: FloatArray, val weight: FloatArray, val luma: FloatArray, val surface: FloatArray,
+    val flatLuma: FloatArray,
 )
 
-/** Fast guided-filter math, applied only to chroma. See OpenCV ximgproc guidedFilter. */
+/** Guided chroma reconstruction with luma correction limited to color-correlated waves. */
 internal fun AnalysisImage.moire(
     surface: BooleanArray, requireEvidence: Boolean, likely: Boolean, requireHorizontalWaves: Boolean,
 ): MoireCorrection? {
@@ -15,8 +16,7 @@ internal fun AnalysisImage.moire(
     val guide = boxMean(y, width, height, radius)
     val squares = boxMean(FloatArray(y.size) { y[it] * y[it] }, width, height, radius)
     val variance = FloatArray(y.size) { (squares[it] - guide[it] * guide[it]).coerceAtLeast(0f) }
-    fun filter(chroma: FloatArray): FloatArray {
-        val mean = boxMean(chroma, width, height, radius)
+    fun filter(chroma: FloatArray, mean: FloatArray): FloatArray {
         val product = boxMean(FloatArray(y.size) { chroma[it] * y[it] }, width, height, radius)
         val a = FloatArray(y.size) { ((product[it] - guide[it] * mean[it]) / (variance[it] + 26f)).coerceIn(-1.5f, 1.5f) }
         val b = FloatArray(y.size) { mean[it] - a[it] * guide[it] }
@@ -24,8 +24,10 @@ internal fun AnalysisImage.moire(
         val mb = boxMean(b, width, height, radius)
         return FloatArray(y.size) { ma[it] * y[it] + mb[it] }
     }
-    val blueLow = filter(blue)
-    val redLow = filter(red)
+    val blueMean = boxMean(blue, width, height, radius)
+    val redMean = boxMean(red, width, height, radius)
+    val blueLow = filter(blue, blueMean)
+    val redLow = filter(red, redMean)
     val activity = boxMean(FloatArray(y.size) { i ->
         if (surface[i]) maxOf(abs(blue[i] - blueLow[i]), abs(red[i] - redLow[i])) else 0f
     }, width, height, maxOf(2, radius / 3))
@@ -33,15 +35,63 @@ internal fun AnalysisImage.moire(
     if (requireEvidence && (active < y.size / 24 ||
             !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, requireHorizontalWaves))) return null
     if (active == 0 && activity.max() < 1.8f) return null
+    val smallLuma = boxMean(y, width, height, 2)
+    val edge = FloatArray(y.size) { abs(y[it] - smallLuma[it]) }
+    for (i in y.indices) {
+        // A moiré-contaminated guide can pull the false colors back into a smooth background.
+        val flatMix = .90f * ramp(activity[i], 2.5f, 8f) *
+            (1f - ramp(edge[i], 8f, 20f)) * (1f - ramp(variance[i], 420f, 1650f))
+        blueLow[i] += (blueMean[i] - blueLow[i]) * flatMix
+        redLow[i] += (redMean[i] - redLow[i]) * flatMix
+    }
     val weight = FloatArray(y.size) { i ->
-        .97f * ramp(activity[i], .9f, 4.3f) * (1f - .42f * ramp(variance[i], 250f, 1500f))
+        ramp(activity[i], .8f, 3.5f) * (1f - .20f * ramp(variance[i], 240f, 1400f))
     }
-    val localY = boxMean(y, width, height, (radius / 3).coerceAtLeast(3))
-    val luma = FloatArray(y.size) {
-        (localY[it] - y[it]).coerceIn(-9f, 9f) *
-            .63f * (1f - ramp(variance[it], 180f, 700f))
+    // Fill small apparent dark holes in the screen caused by the wave. Retain the outside mask
+    // and blend back to the original at the silhouette and manually selected boundaries.
+    val coverage = boxMean(FloatArray(y.size) { if (surface[it]) 1f else 0f }, width, height, 5)
+    val mask = FloatArray(y.size) { allowed[it] * ramp(coverage[it], .40f, .82f) }
+    val localRadius = maxOf(3, radius / 3)
+    val localMean = boxMean(y, width, height, localRadius)
+    val localSquare = boxMean(FloatArray(y.size) { y[it] * y[it] }, width, height, localRadius)
+    val flatLuma = FloatArray(y.size) {
+        val localVariance = localSquare[it] - localMean[it] * localMean[it]
+        (1f - ramp(localVariance, 90f, 420f)) * (1f - ramp(edge[it], 4f, 12f))
     }
-    return MoireCorrection(blueLow, redLow, weight, luma)
+    val luma = moireLuma(blueLow, redLow, surface, smallLuma, edge, flatLuma, radius)
+    return MoireCorrection(blueLow, redLow, weight, luma, mask, flatLuma)
+}
+
+private fun AnalysisImage.moireLuma(
+    blueLow: FloatArray, redLow: FloatArray, surface: BooleanArray, smallLuma: FloatArray,
+    edge: FloatArray, flatLuma: FloatArray, radius: Int,
+): FloatArray {
+    val fitRadius = maxOf(5, radius / 2)
+    val lumaBase = boxMean(smallLuma, width, height, fitRadius)
+    val blueWave = FloatArray(y.size) { (blue[it] - blueLow[it]).coerceIn(-40f, 40f) }
+    val redWave = FloatArray(y.size) { (red[it] - redLow[it]).coerceIn(-40f, 40f) }
+    val lumaWave = FloatArray(y.size) { (smallLuma[it] - lumaBase[it]).coerceIn(-25f, 25f) }
+    val support = FloatArray(y.size) { if (surface[it]) 1f - ramp(edge[it], 3f, 13f) else 0f }
+    fun product(a: FloatArray, b: FloatArray): FloatArray =
+        boxMean(FloatArray(y.size) { a[it] * b[it] * support[it] }, width, height, fitRadius)
+
+    val bb = product(blueWave, blueWave)
+    val rr = product(redWave, redWave)
+    val br = product(blueWave, redWave)
+    val by = product(blueWave, lumaWave)
+    val ry = product(redWave, lumaWave)
+    val yy = product(lumaWave, lumaWave)
+    return FloatArray(y.size) { i ->
+        val b = bb[i] + 12f
+        val r = rr[i] + 12f
+        val determinant = (b * r - br[i] * br[i]).coerceAtLeast(1f)
+        val blueCoefficient = (r * by[i] - br[i] * ry[i]) / determinant
+        val redCoefficient = (b * ry[i] - br[i] * by[i]) / determinant
+        val explained = (blueCoefficient * by[i] + redCoefficient * ry[i]) / (yy[i] + 2f)
+        val predicted = (blueCoefficient * blueWave[i] + redCoefficient * redWave[i]) * ramp(explained, .18f, .56f)
+        val flat = .82f * flatLuma[i]
+        -(predicted + (lumaWave[i] - predicted) * flat).coerceIn(-15f, 15f) * support[i]
+    }
 }
 
 /** A clean colored edge can produce a filter residual. Require repeated sign changes on smooth content. */

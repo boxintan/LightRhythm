@@ -2,6 +2,7 @@ package com.example.lightrhythm.restoration
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.junit.Assert.assertArrayEquals
@@ -42,6 +43,43 @@ class ArtifactRestorationTest {
         assertTrue(abs(brightness(repaired.pixels[letter]) - brightness(degraded[letter])) < 2)
     }
 
+    @Test fun colorBandCanBeUnevenAcrossTheScreen() {
+        val baseline = scene { x, y -> slide(x, y).let { rgb(it, it, it) } }
+        val degraded = scene { x, y ->
+            val gray = slide(x, y)
+            val wave = sin(2 * PI * y / height * 1.8) * (.34 + 1.32 * x / (width - 1))
+            rgb(gray + (7 * wave).roundToInt(), gray - (9 * wave).roundToInt(), gray + (26 * wave).roundToInt())
+        }
+        val fixed = requireNotNull(ArtifactRestoration.restore(degraded, width, height, RestorationMode.COLOR_BANDS))
+        fun stripError(data: IntArray, range: IntRange): Double {
+            val indices = (0 until height).flatMap { row -> range.map { row * width + it } }
+            return indices.sumOf { abs((data[it] and 255) - (baseline[it] and 255)) }.toDouble() / indices.size
+        }
+        val left = 20..48
+        val right = 272..299
+        assertTrue(stripError(fixed.pixels, left) < stripError(degraded, left) * .65)
+        assertTrue(stripError(fixed.pixels, right) < stripError(degraded, right) * .45)
+    }
+
+    @Test fun moireLuminanceRecoveryPreservesColoredLetterStrokes() {
+        fun text(x: Int, y: Int): Boolean = y in 87..101 && x % 22 in 6..9
+        val clean = scene { x, y -> if (text(x, y)) rgb(30, 45, 145) else rgb(179, 183, 198) }
+        val degraded = scene { x, y ->
+            if (text(x, y)) rgb(30, 45, 145)
+            else {
+                val wave = sin(2 * PI * (y / 22.0 + x * x / 8500.0))
+                rgb(179 + (28 * wave).roundToInt(), 183 - (22 * wave).roundToInt(), 198 + (15 * wave).roundToInt())
+            }
+        }
+        val fixed = requireNotNull(ArtifactRestoration.restore(degraded, width, height, RestorationMode.MOIRE))
+        val background = clean.indices.filter { it / width in 115..205 }
+        fun lumaError(data: IntArray) = background.sumOf {
+            abs(brightness(data[it]) - brightness(clean[it])).toDouble()
+        }
+        assertTrue(lumaError(fixed.pixels) < lumaError(degraded) * .76)
+        assertTrue(clean.indices.filter { text(it % width, it / width) }.all { fixed.pixels[it] == clean[it] })
+    }
+
     @Test fun luminanceFlickerIsRefitForBothAxesAndSeveralPhases() {
         val clean = scene { x, y -> val gray = texturedField(x, y); rgb(gray, gray, gray) }
         for (columns in listOf(false, true)) for (phase in listOf(.1, 1.1, 2.4)) {
@@ -55,6 +93,18 @@ class ArtifactRestorationTest {
             val fixed = requireNotNull(ArtifactRestoration.restore(degraded, width, height, RestorationMode.LUMA_BANDS))
             assertTrue(error(fixed.pixels, clean) < error(degraded, clean) * .36)
         }
+    }
+
+    @Test fun sharedHarmonicsRemovePeakedFlickerBands() {
+        val clean = scene { x, y -> texturedField(x, y).let { rgb(it, it, it) } }
+        val degraded = scene { x, y ->
+            val theta = 2 * PI * y / 32 + .3
+            val gain = exp(.17 * sin(theta) + .078 * sin(2 * theta + .4) + .034 * sin(3 * theta - .3))
+            val value = (texturedField(x, y) * gain).roundToInt()
+            rgb(value, value, value)
+        }
+        val fixed = requireNotNull(ArtifactRestoration.restore(degraded, width, height, RestorationMode.LUMA_BANDS))
+        assertTrue(error(fixed.pixels, clean) < error(degraded, clean) * .29)
     }
 
     @Test fun ordinaryStraightTextLinesAndBlindsAreLeftAloneInAuto() {

@@ -52,9 +52,8 @@ object ArtifactRestoration {
         var changes = 0
         for (y in 0 until height) {
             val sy = gridY[y]
-            val rowBlue = color?.blue?.sample(sy) ?: 0f
-            val rowRed = color?.red?.sample(sy) ?: 0f
             val rowGain = luma?.takeUnless { it.columns }?.gains?.sample(sy) ?: 1f
+            val colorLuma = if (luma == null) color?.luma?.sample(sy) ?: 0f else 0f
             for (x in 0 until width) {
                 val index = y * width + x
                 val pixel = pixels[index]
@@ -67,25 +66,33 @@ object ArtifactRestoration {
                 val blue = (pixel and 255).toFloat()
                 val y0 = luma(red, green, blue)
                 val saturation = maxOf(red, green, blue) - minOf(red, green, blue)
-                val chromaWeight = if (color == null && moire == null) 0f else
-                    strength * image.chromaWeight.sample(image.width, sx, sy) *
+                val chromaWeight = when {
+                    moire != null -> strength * moire.surface.sample(image.width, sx, sy) *
+                        ramp(y0, image.surfaceThreshold - 60f, image.surfaceThreshold - 19f) *
+                        (1f - ramp(saturation, 78f, 140f))
+                    color != null -> strength * image.chromaWeight.sample(image.width, sx, sy) *
                         ramp(y0, image.surfaceThreshold - 48f, image.surfaceThreshold - 12f) *
                         (1f - ramp(saturation, 72f, 134f))
+                    else -> 0f
+                }
                 val blue0 = blue - y0
                 val red0 = red - y0
-                var db = rowBlue
-                var dr = rowRed
+                var db = color?.blue?.sample(image.width, sx, sy) ?: 0f
+                var dr = color?.red?.sample(image.width, sx, sy) ?: 0f
                 var fineLuma = 0f
                 if (moire != null && chromaWeight > .001f) {
                     val local = moire.weight.sample(image.width, sx, sy)
-                    db += (moire.blue.sample(image.width, sx, sy) - blue0).coerceIn(-48f, 48f) * local
-                    dr += (moire.red.sample(image.width, sx, sy) - red0).coerceIn(-48f, 48f) * local
+                    db += (moire.blue.sample(image.width, sx, sy) - blue0).coerceIn(-64f, 64f) * local
+                    dr += (moire.red.sample(image.width, sx, sy) - red0).coerceIn(-64f, 64f) * local
                     val base = image.y.sample(image.width, sx, sy)
-                    val edge = 1f - ramp(abs(y0 - base), 8f, 24f)
-                    fineLuma = moire.luma.sample(image.width, sx, sy) * local * edge * chromaWeight
+                    val detail = y0 - base
+                    val edge = 1f - ramp(abs(detail), 7f, 22f)
+                    val fineWave = detail.coerceIn(-7f, 7f) * .75f *
+                        moire.flatLuma.sample(image.width, sx, sy)
+                    fineLuma = (moire.luma.sample(image.width, sx, sy) - fineWave) * local * edge * chromaWeight
                 }
                 val gain = if (luma?.columns == true) luma.gains.sample(sx) else rowGain
-                val dy = y0 * (gain - 1f) * strength * regionWeight + fineLuma
+                val dy = y0 * (gain - 1f) * strength * regionWeight + colorLuma * chromaWeight + fineLuma
                 if (maxOf(abs(dy), abs(db * chromaWeight), abs(dr * chromaWeight)) < .45f) continue
                 rendered[index] = encode(y0 + dy, blue0 + db * chromaWeight, red0 + dr * chromaWeight)
                 if (rendered[index] != pixel) changes++
