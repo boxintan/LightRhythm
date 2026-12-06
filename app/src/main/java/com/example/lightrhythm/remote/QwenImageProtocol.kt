@@ -22,7 +22,7 @@ internal object QwenImageProtocol {
         append('{')
         append("\"model\":").append(ImageApiJson.quoted(model)).append(',')
         append("\"input\":{\"messages\":[{\"role\":\"user\",\"content\":[")
-        append("{\"image\":").append(ImageApiJson.quoted(imageDataUri)).append(',')
+        append("{\"image\":").append(ImageApiJson.quoted(imageDataUri)).append("},")
         append("{\"text\":").append(ImageApiJson.quoted(prompt)).append("}")
         append("]}]},")
         append("\"parameters\":{\"prompt_extend\":").append(promptExtend)
