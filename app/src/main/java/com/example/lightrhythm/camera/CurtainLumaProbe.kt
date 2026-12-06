@@ -45,9 +45,11 @@ internal class CurtainLumaProbe {
      * The camera epoch is independent of manual curtain selection and neutral-source consent.
      */
     fun inspect(bitmap: Bitmap, timestampNs: Long, cameraStreamId: Long, selectionStreamId: Long,
-        sensorRegion: CurtainRegion?, neutralSource: Boolean): CurtainFrameDetections {
+        sensorRegion: CurtainRegion?, neutralSource: Boolean, analyzeMoire: Boolean = true,
+        moireOverride: RealtimeMoireResult? = null): CurtainFrameDetections {
         val raw = bitmapFrame(bitmap, timestampNs, cameraStreamId, neutralSource, needsLuma = true)
-        val moire = moireMonitor.analyze(raw)
+        val moire = if(analyzeMoire) moireMonitor.analyze(raw) else moireOverride ?: RealtimeMoireResult(
+            timestampNs,cameraStreamId,raw.region,RealtimeMoireStatus.SCANNING,emptyList(),0,116,false,null)
         val rolling = rollingMonitor.analyze(raw)
         val banding = sensorRegion?.let { analyze(raw.copy(streamId = selectionStreamId), raw.region, it) }
         return CurtainFrameDetections(banding, moire, rolling)
@@ -142,9 +144,11 @@ internal fun RealtimeDetectionResult?.curtainColorConfirmed(streamId: Long, time
     this != null && this.streamId == streamId && this.timestampNs == timestampNs && color.isSuspected
 
 internal fun RealtimeMoireResult?.curtainMoireStatus(): String = when (this?.status) {
-    RealtimeMoireStatus.SUSPECTED_MOIRE -> "近期疑似摩尔纹"
-    RealtimeMoireStatus.SPATIAL_CANDIDATE -> "近期有局部颜色纹理线索，继续扫描"
-    RealtimeMoireStatus.SCANNING -> "扫描中（$testedCells/$totalCells）"
+    RealtimeMoireStatus.SUSPECTED_MOIRE -> if(this?.singleFrameResult?.isLocalSuspected==true)
+        "近期疑似局部摩尔纹" else "近期疑似摩尔纹"
+    RealtimeMoireStatus.SPATIAL_CANDIDATE -> if(this?.singleFrameResult?.isSuspected==true)
+        "发现摩尔纹特征，正在连续确认" else "近期有局部颜色纹理线索，继续检测"
+    RealtimeMoireStatus.SCANNING -> "正在检测原始画面"
     RealtimeMoireStatus.NO_CLEAR_MOIRE -> "近期采样未见明确摩尔纹"
     RealtimeMoireStatus.SCENE_CHANGED -> "场景变化，正在重新扫描"
     RealtimeMoireStatus.NO_COLOR_DATA -> "当前帧缺少颜色数据"

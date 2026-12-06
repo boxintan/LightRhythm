@@ -206,7 +206,8 @@ class CurtainCameraActivity : ComponentActivity() {
         val luma = evidence.curtainStatus(rolling)
         val color = evidence.curtainColorStatus()
         val moire = frame.moireEvidence?.takeIf {
-            it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos
+            val observed=it.latestObservationTimestampNs ?: it.timestampNs
+            it.streamId == frame.sessionId && frame.timestampNanos-observed in 0..1_500_000_000L
         }.curtainMoireStatus()
         if (lastPostedStatus != message || lastPostedRegion != uprightRegion || lastPostedLumaStatus != luma ||
             lastPostedColorStatus != color || lastPostedMoireStatus != moire) {
