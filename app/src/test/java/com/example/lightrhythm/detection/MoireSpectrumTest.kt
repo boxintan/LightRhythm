@@ -49,14 +49,33 @@ class MoireSpectrumTest {
         val a=wave(32,7.2,3.1)
         assertNull(analyzeMoireSpectrum(a,DoubleArray(a.size),32))
         assertNull(analyzeMoireSpectrum(a,wave(32,3.2,8.1),32))
-        val low=wave(32,0.0,3.0)
+        val low=wave(32,0.0,2.65)
         assertNull(analyzeMoireSpectrum(low,low.copyOf(),32))
+        val resolved=wave(32,0.0,3.4)
+        assertNotNull(analyzeMoireSpectrum(resolved,resolved.copyOf(),32))
     }
     @Test fun spectralAnalysisLeavesItsInputUnchanged() {
         val a=wave(32,7.2,3.1);val b=a.map {it*2}.toDoubleArray()
         val aa=a.copyOf();val bb=b.copyOf()
         analyzeMoireSpectrum(a,b,32)
         assertArrayEquals(aa,a,0.0);assertArrayEquals(bb,b,0.0)
+    }
+    @Test fun weakFineFringesOnCurvedShadingNeedStrongSpectralAgreement() {
+        val size=16
+        val values=DoubleArray(size*size){i->
+            val x=(i%size-7.5)/size;val y=(i/size-7.5)/size
+            30*x*x+22*y*y+1.2*cos(2*PI*(i/size)/5.5)
+        }.also {removeSpatialColorPlane(it,size)}
+        val peak=analyzeMoireSpectrum(values,values.map {it*1.1}.toDoubleArray(),size)
+        assertNotNull(peak);assertTrue(peak!!.weakSignal)
+        assertTrue(peak.concentration>=.60)
+        val perturbed=values.mapIndexed {i,v->v*1.1+.2*cos(4*PI*(i%size)/size)}.toDoubleArray()
+        assertNotNull(analyzeMoireSpectrum(values,perturbed,size))
+        val random=Random(8967)
+        repeat(20) {
+            val noise=DoubleArray(size*size){random.nextDouble(-1.4,1.4)}
+            assertNull(analyzeMoireSpectrum(noise,noise.copyOf(),size))
+        }
     }
     @Test fun liveMonitorDetectsFineCurvedChromaAcrossIndependentAreas() {
         val w=640;val h=360

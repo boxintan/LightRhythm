@@ -98,22 +98,23 @@ internal fun analyzeMoireCells(width: Int,height: Int,grid: Int,cells: IntArray,
         val geometry=if(allFinite) workspace.fullGeometry else ColorPlaneGeometry(size,channels[0])
         val absoluteScale=255*valid/intensitySum
         if(allFinite) geometry.remove(workspace.luminance,true)
-        val luminanceRms=if(allFinite) sqrt(workspace.luminance.sumOf {it*it}/valid) else 0.0
         var best: MoireTile? = null
         for ((channelIndex, values) in channels.withIndex()) {
             // Least-squares plane removes tint, shading and slow directional gradients.
             if(!geometry.remove(values,allFinite)) continue
-            if(sqrt(values.sumOf { if(it.isFinite()) it*it else 0.0 }/valid)<1.5) continue
+            val normalizedRms=sqrt(values.sumOf { if(it.isFinite()) it*it else 0.0 }/valid)
+            if(normalizedRms<.65) continue
             // A periodic denominator can turn a constant tint (R-G) into a periodic ratio.
             // Require recurrence in the absolute color difference as well. A single tile-mean
             // intensity puts it in comparable units without adding pixel-wise brightness waves.
             val absolute=absoluteChannels[channelIndex]
             for(i in absolute.indices) if(absolute[i].isFinite()) absolute[i]*=absoluteScale
             if(!geometry.remove(absolute,allFinite)) continue
-            if(sqrt(absolute.sumOf { if(it.isFinite()) it*it else 0.0 }/valid)<1.5) continue
+            val absoluteRms=sqrt(absolute.sumOf { if(it.isFinite()) it*it else 0.0 }/valid)
+            if(absoluteRms<.65) continue
             val recurrence=if(allFinite) MoireRecurrence(values,size,sampleStep) else null
             val rawRecurrence=if(allFinite) MoireRecurrence(absolute,size,sampleStep) else null
-            for (directionIndex in directions.indices) {
+            if(normalizedRms>=1.5 && absoluteRms>=1.5) for (directionIndex in directions.indices) {
                 val (dx,dy)=directions[directionIndex]
                 fun correlation(lag: Int, signal: DoubleArray=values): Double {
                     if(!allFinite) return workspace.pairs.correlation(directionIndex,lag,signal)
@@ -172,12 +173,11 @@ internal fun analyzeMoireCells(width: Int,height: Int,grid: Int,cells: IntArray,
             }
             // Fine color fringes must not be a tiny color residue of strong gray texture.
             // Existing lag evidence remains unchanged; this guard applies to the FFT fallback.
-            val chromaRms=sqrt(values.sumOf {if(it.isFinite()) it*it else 0.0}/valid)
-            if (best == null && allFinite && chromaRms >= luminanceRms*.25) {
-                val peak=analyzeMoireSpectrum(values,absolute,size)
+            if (best == null && allFinite) {
+                val peak=analyzeMoireSpectrum(values,absolute,size,workspace.luminance)
                 if(peak!=null) best=MoireTile(left,top,size,listOf("R-G","B-G","R-B")[channelIndex],
                     peak.kx,peak.ky,peak.periodPixels,peak.representationCorrelation,
-                    "dual-chroma-spectrum",peak.concentration)
+                    if(peak.weakSignal) "dual-chroma-spectrum-weak" else "dual-chroma-spectrum",peak.concentration)
             }
         }
         if(best!=null && (cellBest==null || best.correlation>cellBest.correlation)) cellBest=best
