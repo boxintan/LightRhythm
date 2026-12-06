@@ -1,5 +1,7 @@
 package com.example.lightrhythm.camera
 
+import android.graphics.Bitmap
+
 import android.content.Context
 import android.opengl.GLES30.*
 import android.opengl.GLSurfaceView
@@ -43,12 +45,20 @@ internal class CurtainPreview(context: Context, onError: () -> Unit) : GLSurface
 
 internal const val PREVIEW_BUDGET_NANOS = 150_000_000L
 
+internal data class RestoredPreview(val frameId: Long, val bitmap: Bitmap)
+
 internal data class CurtainDisplayFrame(
     val frame: CameraFrame,
     val revision: Long,
     val region: CurtainRegion,
     val correction: CurtainCorrection?,
+    val restored: RestoredPreview? = null,
 ) {
+    fun usableRestoration(currentRevision: Long, now: Long): Bitmap? = restored?.takeIf {
+        it.frameId == frame.id && revision == currentRevision &&
+            now - frame.receivedNanos in 0..PREVIEW_BUDGET_NANOS &&
+            it.bitmap.width == frame.geometry.width && it.bitmap.height == frame.geometry.height
+    }?.bitmap
     fun usableCorrection(currentRevision: Long, now: Long): CurtainCorrection? =
         correction?.takeIf { matches(currentRevision, now, it) }
 
@@ -81,6 +91,7 @@ private class PreviewRenderer(
     private var textureHeight = 0
     private var uploadedId = -1L
     private var uploadedGainId = -1L
+    private var uploadedRestored = false
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         uploadedId = -1
@@ -118,6 +129,10 @@ private class PreviewRenderer(
         val displayFrame = latest.get() ?: return
         val frame = displayFrame.frame
         val newFrame = uploadedId != frame.id
+        val now = SystemClock.elapsedRealtimeNanos()
+        val showRestored = corrected()
+        val restored = if (showRestored) displayFrame.usableRestoration(revision.get(), now) else null
+        val picture = restored ?: frame.bitmap
         val geometry = frame.geometry
         val area = FitArea.of(surfaceWidth, surfaceHeight, geometry)
         glViewport(area.left.roundToInt(), (surfaceHeight - area.top - area.height).roundToInt(),
@@ -125,16 +140,16 @@ private class PreviewRenderer(
         glUseProgram(program)
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, texture[0])
-        if (uploadedId != frame.id) {
+        if (newFrame || uploadedRestored != (restored != null)) {
             if (textureWidth != geometry.width || textureHeight != geometry.height) {
-                GLUtils.texImage2D(GL_TEXTURE_2D, 0, frame.bitmap, 0)
+                GLUtils.texImage2D(GL_TEXTURE_2D, 0, picture, 0)
                 textureWidth = geometry.width
                 textureHeight = geometry.height
-            } else GLUtils.texSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.bitmap)
+            } else GLUtils.texSubImage2D(GL_TEXTURE_2D, 0, 0, 0, picture)
             uploadedId = frame.id
+            uploadedRestored = restored != null
         }
-        val now = SystemClock.elapsedRealtimeNanos()
-        val correction = if (corrected()) displayFrame.usableCorrection(revision.get(), now) else null
+        val correction = if (showRestored && restored == null) displayFrame.usableCorrection(revision.get(), now) else null
         glUniform1f(glGetUniformLocation(program, "strength"), correction?.strength ?: 0f)
         glUniform1i(glGetUniformLocation(program, "picture"), 0)
         glUniform1i(glGetUniformLocation(program, "gainMap"), 1)
@@ -145,7 +160,8 @@ private class PreviewRenderer(
         glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, 0)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
         glDisableVertexAttribArray(0)
-        if (newFrame) recordPresentation(now, frame.receivedNanos, correction != null)
+        if (newFrame) recordPresentation(SystemClock.elapsedRealtimeNanos(), frame.receivedNanos,
+            restored != null || correction != null)
     }
 
     private fun bindCorrection(frame: CameraFrame, region: CurtainRegion, correction: CurtainCorrection) {

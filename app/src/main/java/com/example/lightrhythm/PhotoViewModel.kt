@@ -9,6 +9,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.lightrhythm.remote.selectPhotoProcessor
+import com.example.lightrhythm.restoration.RestorationMode
+import com.example.lightrhythm.restoration.restoreBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -17,10 +19,14 @@ import kotlinx.coroutines.withContext
 internal class PhotoViewModel(application: Application, private val saved: SavedStateHandle) :
     AndroidViewModel(application) {
     private val context = application.applicationContext
-    // Cloud repair (temporary, preliminary round) is used only when local.properties
-    // configures it; otherwise this resolves to BandingPhotoProcessor. See remote/.
-    private val photoProcessor = selectPhotoProcessor()
-    private val pipeline = PhotoProcessingPipeline(photoProcessor)
+    private val cloudPipeline = selectPhotoProcessor()
+        .takeUnless { it === BandingPhotoProcessor }
+        ?.let(::PhotoProcessingPipeline)
+    val hasLocalRestorationModes = cloudPipeline == null
+
+    var restorationMode by mutableStateOf(saved.get<String>("restorationMode")
+        ?.let { stored -> RestorationMode.entries.firstOrNull { it.name == stored } } ?: RestorationMode.AUTO)
+        private set
     var neutralBackground by mutableStateOf(saved.get<Boolean>("neutralBackground") ?: false)
         private set
     var bitmap by mutableStateOf<Bitmap?>(null)
@@ -99,6 +105,13 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         detectAgain()
     }
 
+    fun selectRestorationMode(value: RestorationMode) {
+        if (busy || value == restorationMode) return
+        restorationMode = value
+        saved["restorationMode"] = value.name
+        clearRepair()
+    }
+
     private suspend fun analyze(source: Bitmap) {
         detecting = true
         detection = null
@@ -140,21 +153,18 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
     fun process() {
         val source = bitmap ?: return
         if (busy) return
-        if (photoProcessor === BandingPhotoProcessor) {
-            val result = detection
-            val unsupportedMessage = when {
-                result?.result?.localizedStripes?.isNotEmpty() == true ->
-                    "局部条纹暂不支持修复，未生成修复预览。"
-                result?.result?.localBandingEvidence != null ->
-                    "局部或倾斜横纹暂不支持修复，未生成修复预览。"
-                result?.moire?.isSuspected == true ->
-                    "疑似摩尔纹暂不支持修复，未生成修复预览。"
-                result?.result?.broadColorEvidence != null ->
-                    "宽幅颜色横带暂不支持修复，未生成修复预览。"
-                else -> null
+        val mode = restorationMode
+        val evidence = detection
+        val detectedMoire = evidence?.moire?.isSuspected == true
+        if (hasLocalRestorationModes && mode == RestorationMode.AUTO &&
+            !detectedMoire && evidence?.result?.broadColorEvidence == null
+        ) {
+            if (evidence?.result?.localizedStripes?.isNotEmpty() == true) {
+                processingMessage = "局部条纹暂不支持修复，未生成修复预览。"
+                return
             }
-            if (unsupportedMessage != null) {
-                processingMessage = unsupportedMessage
+            if (evidence?.result?.localBandingEvidence != null) {
+                processingMessage = "局部或倾斜横纹暂不支持修复，未生成修复预览。"
                 return
             }
         }
@@ -162,14 +172,28 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         clearRepair()
         viewModelScope.launch {
             try {
-                val timed = pipeline.run(source, strength = 1f)
-                when (val result = timed.result) {
-                    ProcessingResult.NotIntegrated ->
-                        processingMessage = "算法尚未接入，未生成修复结果。"
-                    is ProcessingResult.NotApplied -> processingMessage = result.message
-                    is ProcessingResult.Preview -> {
-                        repairedPreview = result.bitmap
-                        processingMessage = "修复预览耗时：${timed.elapsedMs} ms"
+                if (cloudPipeline != null) {
+                    val timed = cloudPipeline.run(source, strength = 1f)
+                    when (val result = timed.result) {
+                        ProcessingResult.NotIntegrated ->
+                            processingMessage = "算法尚未接入，未生成修复结果。"
+                        is ProcessingResult.NotApplied -> processingMessage = result.message
+                        is ProcessingResult.Preview -> {
+                            repairedPreview = result.bitmap
+                            processingMessage = "修复预览耗时：${timed.elapsedMs} ms"
+                        }
+                    }
+                } else {
+                    val start = SystemClock.elapsedRealtime()
+                    val preview = withContext(Dispatchers.Default) {
+                        restoreBitmap(source, mode, moireEvidence = detectedMoire)
+                    }
+                    if (preview == null) {
+                        processingMessage = "当前照片的修复证据不足，保留原图。"
+                    } else {
+                        repairedPreview = preview.bitmap
+                        val elapsed = SystemClock.elapsedRealtime() - start
+                        processingMessage = "修复预览耗时：$elapsed ms · ${preview.label}"
                     }
                 }
             } catch (cancelled: CancellationException) {

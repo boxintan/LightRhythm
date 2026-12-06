@@ -111,7 +111,7 @@ class PhotoRotationTest {
                         assertTrue(Rect().also(select::getBoundsInScreen).right <= image.left)
                     }
                     awaitNode(scrollControls = true) {
-                        it.text?.toString() == "未发现可修复的明确明暗横纹，未生成修复预览。"
+                        it.text?.toString() == "当前照片的修复证据不足，保留原图。"
                     }
                     awaitNode { it.contentDescription == "所选照片预览" }
                     scenario.onActivity { assertSame(original, ViewModelProvider(it)[PhotoViewModel::class.java].bitmap) }

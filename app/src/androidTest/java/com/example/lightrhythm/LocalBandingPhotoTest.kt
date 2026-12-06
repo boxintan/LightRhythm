@@ -25,7 +25,7 @@ class LocalBandingPhotoTest {
         compose.onNodeWithText("疑似摩尔纹").assertDoesNotExist()
         compose.onNodeWithText("生成修复预览").performScrollTo().performClick()
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("未发现可修复的明确明暗横纹",substring=true).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("当前照片的修复证据不足，保留原图。").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription("修复预览").assertDoesNotExist()
         assertArrayEquals(before,file.readBytes())
@@ -72,7 +72,7 @@ class LocalBandingPhotoTest {
             compose.onNodeWithText(text).assertDoesNotExist()
         compose.onNodeWithText("生成修复预览").performScrollTo().performClick()
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("未发现可修复的明确明暗横纹",substring=true).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("当前照片的修复证据不足，保留原图。").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription("修复预览").assertDoesNotExist()
         assertArrayEquals(before,file.readBytes())

@@ -1,0 +1,137 @@
+package com.example.lightrhythm.restoration
+
+import kotlin.math.abs
+
+internal data class MoireCorrection(
+    val blue: FloatArray, val red: FloatArray, val weight: FloatArray, val luma: FloatArray, val surface: FloatArray,
+    val flatLuma: FloatArray,
+)
+
+/** Guided chroma reconstruction with luma correction limited to color-correlated waves. */
+internal fun AnalysisImage.moire(
+    surface: BooleanArray, requireEvidence: Boolean, likely: Boolean, requireHorizontalWaves: Boolean,
+): MoireCorrection? {
+    if (surface.count { it } < y.size / 9) return null
+    val radius = (maxOf(width, height) / 14).coerceAtLeast(5)
+    val guide = boxMean(y, width, height, radius)
+    val squares = boxMean(FloatArray(y.size) { y[it] * y[it] }, width, height, radius)
+    val variance = FloatArray(y.size) { (squares[it] - guide[it] * guide[it]).coerceAtLeast(0f) }
+    fun filter(chroma: FloatArray, mean: FloatArray): FloatArray {
+        val product = boxMean(FloatArray(y.size) { chroma[it] * y[it] }, width, height, radius)
+        val a = FloatArray(y.size) { ((product[it] - guide[it] * mean[it]) / (variance[it] + 26f)).coerceIn(-1.5f, 1.5f) }
+        val b = FloatArray(y.size) { mean[it] - a[it] * guide[it] }
+        val ma = boxMean(a, width, height, radius)
+        val mb = boxMean(b, width, height, radius)
+        return FloatArray(y.size) { ma[it] * y[it] + mb[it] }
+    }
+    val blueMean = boxMean(blue, width, height, radius)
+    val redMean = boxMean(red, width, height, radius)
+    val blueLow = filter(blue, blueMean)
+    val redLow = filter(red, redMean)
+    val activity = boxMean(FloatArray(y.size) { i ->
+        if (surface[i]) maxOf(abs(blue[i] - blueLow[i]), abs(red[i] - redLow[i])) else 0f
+    }, width, height, maxOf(2, radius / 3))
+    val active = activity.indices.count { surface[it] && activity[it] > 3.6f }
+    if (requireEvidence && (active < y.size / 24 ||
+            !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, requireHorizontalWaves))) return null
+    if (active == 0 && activity.max() < 1.8f) return null
+    val smallLuma = boxMean(y, width, height, 2)
+    val edge = FloatArray(y.size) { abs(y[it] - smallLuma[it]) }
+    for (i in y.indices) {
+        // A moiré-contaminated guide can pull the false colors back into a smooth background.
+        val flatMix = .90f * ramp(activity[i], 2.5f, 8f) *
+            (1f - ramp(edge[i], 8f, 20f)) * (1f - ramp(variance[i], 420f, 1650f))
+        blueLow[i] += (blueMean[i] - blueLow[i]) * flatMix
+        redLow[i] += (redMean[i] - redLow[i]) * flatMix
+    }
+    val weight = FloatArray(y.size) { i ->
+        ramp(activity[i], .8f, 3.5f) * (1f - .20f * ramp(variance[i], 240f, 1400f))
+    }
+    // Fill small apparent dark holes in the screen caused by the wave. Retain the outside mask
+    // and blend back to the original at the silhouette and manually selected boundaries.
+    val coverage = boxMean(FloatArray(y.size) { if (surface[it]) 1f else 0f }, width, height, 5)
+    val mask = FloatArray(y.size) { allowed[it] * ramp(coverage[it], .40f, .82f) }
+    val localRadius = maxOf(3, radius / 3)
+    val localMean = boxMean(y, width, height, localRadius)
+    val localSquare = boxMean(FloatArray(y.size) { y[it] * y[it] }, width, height, localRadius)
+    val flatLuma = FloatArray(y.size) {
+        val localVariance = localSquare[it] - localMean[it] * localMean[it]
+        (1f - ramp(localVariance, 90f, 420f)) * (1f - ramp(edge[it], 4f, 12f))
+    }
+    val luma = moireLuma(blueLow, redLow, surface, smallLuma, edge, flatLuma, radius)
+    return MoireCorrection(blueLow, redLow, weight, luma, mask, flatLuma)
+}
+
+private fun AnalysisImage.moireLuma(
+    blueLow: FloatArray, redLow: FloatArray, surface: BooleanArray, smallLuma: FloatArray,
+    edge: FloatArray, flatLuma: FloatArray, radius: Int,
+): FloatArray {
+    val fitRadius = maxOf(5, radius / 2)
+    val lumaBase = boxMean(smallLuma, width, height, fitRadius)
+    val blueWave = FloatArray(y.size) { (blue[it] - blueLow[it]).coerceIn(-40f, 40f) }
+    val redWave = FloatArray(y.size) { (red[it] - redLow[it]).coerceIn(-40f, 40f) }
+    val lumaWave = FloatArray(y.size) { (smallLuma[it] - lumaBase[it]).coerceIn(-25f, 25f) }
+    val support = FloatArray(y.size) { if (surface[it]) 1f - ramp(edge[it], 3f, 13f) else 0f }
+    fun product(a: FloatArray, b: FloatArray): FloatArray =
+        boxMean(FloatArray(y.size) { a[it] * b[it] * support[it] }, width, height, fitRadius)
+
+    val bb = product(blueWave, blueWave)
+    val rr = product(redWave, redWave)
+    val br = product(blueWave, redWave)
+    val by = product(blueWave, lumaWave)
+    val ry = product(redWave, lumaWave)
+    val yy = product(lumaWave, lumaWave)
+    return FloatArray(y.size) { i ->
+        val b = bb[i] + 12f
+        val r = rr[i] + 12f
+        val determinant = (b * r - br[i] * br[i]).coerceAtLeast(1f)
+        val blueCoefficient = (r * by[i] - br[i] * ry[i]) / determinant
+        val redCoefficient = (b * ry[i] - br[i] * by[i]) / determinant
+        val explained = (blueCoefficient * by[i] + redCoefficient * ry[i]) / (yy[i] + 2f)
+        val predicted = (blueCoefficient * blueWave[i] + redCoefficient * redWave[i]) * ramp(explained, .18f, .56f)
+        val flat = .82f * flatLuma[i]
+        -(predicted + (lumaWave[i] - predicted) * flat).coerceIn(-15f, 15f) * support[i]
+    }
+}
+
+/** A clean colored edge can produce a filter residual. Require repeated sign changes on smooth content. */
+private fun AnalysisImage.hasAlternatingChroma(
+    blueLow: FloatArray, redLow: FloatArray, surface: BooleanArray, minChanges: Int,
+    horizontalOnly: Boolean,
+): Boolean {
+    var votes = 0
+    val step = maxOf(1, maxOf(width, height) / 160)
+    val axes = if (horizontalOnly) listOf(false) else listOf(false, true)
+    for (columns in axes) {
+        val lines = if (columns) width else height
+        val length = if (columns) height else width
+        for (line in lines / 12 until lines step maxOf(1, lines / 12)) {
+            var changes = 0
+            var before = 0
+            var stable = 0
+            var pending = 0
+            for (i in 0 until length step step) {
+                val index = if (columns) i * width + line else line * width + i
+                if (!surface[index]) {
+                    before = 0
+                    stable = 0
+                    pending = 0
+                    continue
+                }
+                val db = blue[index] - blueLow[index]
+                val dr = red[index] - redLow[index]
+                val difference = db - dr
+                val sign = if (difference >= 4) 1 else if (difference <= -4) -1 else 0
+                if (sign == 0) continue
+                stable = if (sign == pending) stable + 1 else 1
+                pending = sign
+                if (stable == 2) {
+                    if (before != 0 && sign != before) changes++
+                    before = sign
+                }
+            }
+            if (changes >= minChanges) votes++
+        }
+    }
+    return votes >= 3
+}

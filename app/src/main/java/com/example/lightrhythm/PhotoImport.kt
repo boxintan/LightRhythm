@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.lightrhythm.camera.CurtainCameraActivity
+import com.example.lightrhythm.restoration.RestorationMode
 import com.example.lightrhythm.ui.theme.RhythmPalette as Palette
 
 @Composable
@@ -56,6 +57,8 @@ internal fun PhotoImportRoute(
         onDetectPhoto = model::detectAgain,
         neutralBackground = model.neutralBackground,
         onNeutralBackgroundChange = model::changeNeutralBackground,
+        restorationMode = model.restorationMode,
+        onRestorationModeChange = if (model.hasLocalRestorationModes) model::selectRestorationMode else null,
         onSelectPhoto = {
             try {
                 picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
@@ -101,6 +104,8 @@ internal fun PhotoImportScreen(
     onOpenCamera: (() -> Unit)? = null,
     onDemo: (() -> Unit)? = null,
     headerAction: @Composable () -> Unit = {},
+    restorationMode: RestorationMode = RestorationMode.AUTO,
+    onRestorationModeChange: ((RestorationMode) -> Unit)? = null,
 ) {
     if (bitmap == null) {
         RhythmHome(loading, error, onSelectPhoto, onOpenCamera, onDemo, modifier, headerAction)
@@ -130,6 +135,22 @@ internal fun PhotoImportScreen(
             }
             detectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             detection?.let { DetectionResultCard(it) }
+            if (onRestorationModeChange != null) {
+                var showModes by remember { mutableStateOf(false) }
+                Box {
+                    OutlinedButton(onClick = { showModes = true }, enabled = !busy) {
+                        Text("修复方式 · ${restorationMode.title}")
+                    }
+                    DropdownMenu(expanded = showModes, onDismissRequest = { showModes = false }) {
+                        RestorationMode.entries.forEach { mode ->
+                            DropdownMenuItem(text = { Text(mode.title) }, onClick = {
+                                onRestorationModeChange(mode)
+                                showModes = false
+                            })
+                        }
+                    }
+                }
+            }
             Button(onClick = onProcessPhoto, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("生成修复预览")
             }
@@ -179,8 +200,8 @@ internal fun PhotoImportScreen(
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             if (maxWidth >= 540.dp && maxWidth > maxHeight) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    preview(Modifier.weight(1.3f).fillMaxHeight())
                     controls(Modifier.weight(1f).fillMaxHeight())
+                    preview(Modifier.weight(1.3f).fillMaxHeight())
                 }
             } else {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
