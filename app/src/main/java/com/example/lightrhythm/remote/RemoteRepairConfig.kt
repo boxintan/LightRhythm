@@ -51,10 +51,10 @@ internal data class RemoteRepairConfig(
 
     companion object {
         const val DEFAULT_PROMPT =
-            "这是一张需要修复的照片。请直接输出修复后的图片，不要描述、识别或分析图片内容。" +
-                "画面中存在拍摄屏幕或 LED 时产生的水平频闪横纹，表现为周期性的明暗条纹或偏红、偏蓝的彩色条纹。" +
-                "请自行检查整张图片，彻底去除所有可见横纹，使受影响区域恢复均匀；" +
-                "除此之外，保持场景内容、构图、文字、人脸和边缘不变。"
+            "这是一张需要修复的照片。请直接输出修复后的图片，" +
+                "画面中存在拍摄屏幕或 LED 时产生的水平频闪横纹，" +
+                "画面中存在拍摄屏幕或 LED 时产生的水平频闪横纹，" +
+                "请彻底修复它们"
 
         const val DEFAULT_OPENAI_MODEL = "gpt-image-1"
         const val DEFAULT_VOLCENGINE_MODEL = "doubao-seedream-5-0-pro-260628"

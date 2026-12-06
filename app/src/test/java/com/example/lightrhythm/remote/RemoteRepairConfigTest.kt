@@ -44,17 +44,15 @@ class RemoteRepairConfigTest {
         val prompt = RemoteRepairConfig().promptText()
 
         assertFalse("no detection evidence must leak into the prompt", prompt.contains("检测结果"))
-        assertTrue(prompt.contains("自行检查整张图片"))
-        assertTrue(prompt.contains("不变"))
+        assertTrue(prompt.contains("彻底修复它们"))
     }
 
     @Test
-    fun theDefaultPromptForbidsContentChanges() {
+    fun thePromptIsAnExplicitEditCommand() {
         val prompt = RemoteRepairConfig.DEFAULT_PROMPT
 
-        assertTrue(prompt.contains("不变"))
-        assertTrue(prompt.contains("横纹"))
-        assertTrue("the edit task must be explicit", prompt.contains("直接输出修复后的图片"))
-        assertTrue(prompt.contains("不要描述、识别或分析"))
+        assertTrue(prompt.startsWith("这是一张需要修复的照片"))
+        assertTrue(prompt.contains("直接输出修复后的图片"))
+        assertTrue(prompt.contains("水平频闪横纹"))
     }
 }
