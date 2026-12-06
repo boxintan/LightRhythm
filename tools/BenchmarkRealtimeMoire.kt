@@ -64,7 +64,7 @@ fun main(args: Array<String>) {
                 val root = requireNotNull(manifest.parentFile).toPath()
                 val monitor = RealtimeMoireMonitor()
                 File(output,"video-frames.csv").bufferedWriter().use { report ->
-                    report.appendLine("index,timestampNs,status,testedCells,totalCells,didScan,tiles,isSuspected,elapsedMs")
+                    report.appendLine("index,timestampNs,status,testedCells,totalCells,didScan,tiles,isSuspected,elapsedMs,singleFrameSuspected,heldAfterMiss,confirmationCount")
                     val lines = manifest.readLines()
                     val hasColor = lines.first()=="index\ttimestampNs\twidth\theight\tfile\tuFile\tvFile\tmatrix\trange"
                     require(hasColor || lines.first()=="index\ttimestampNs\twidth\theight\tfile")
@@ -82,7 +82,7 @@ fun main(args: Array<String>) {
                             ColorPlane(plane(f[6],cw*ch),cw),YuvColorMatrix.valueOf(f[7]),YuvColorRange.valueOf(f[8])) else null
                         val frame=LumaFrame(f[1].toLong(),width,height,plane(f[4],width*height),width,color=color)
                         val start=System.nanoTime(); val result=monitor.analyze(frame); val ms=(System.nanoTime()-start)/1e6
-                        report.appendLine("${f[0]},${f[1]},${result.status},${result.testedCells},${result.totalCells},${result.didScan},${result.observations.size},${result.isSuspected},$ms")
+                        report.appendLine("${f[0]},${f[1]},${result.status},${result.testedCells},${result.totalCells},${result.didScan},${result.observations.size},${result.isSuspected},$ms,${result.singleFrameResult?.isSuspected},${result.heldAfterMiss},${result.confirmationCount}")
                     }
                 }
             }
@@ -99,7 +99,7 @@ fun main(args: Array<String>) {
                         val pixels=image.getRGB(0,0,width,height,null,0,width)
                         val base=input(width,height,pixels); val monitor=RealtimeMoireMonitor()
                         var last=monitor.analyze(base)
-                        for(i in 1 until 30) last=monitor.analyze(base.copy(timestampNs=i*110_000_000L))
+                        for(i in 1 until 3) last=monitor.analyze(base.copy(timestampNs=i*250_000_000L))
                         report.appendLine("\"${file.name.replace("\"","\"\"")}\",$width,$height,${last.status},${last.testedCells},${last.observations.size},${last.isSuspected}")
                     }
                 }
@@ -108,5 +108,5 @@ fun main(args: Array<String>) {
         }
         option+=2
     }
-    println("Desktop analysis only. Incremental tile history is not simultaneous full-frame ground truth.")
+    println("Shared photo kernel; temporal confirmation only. Desktop timings exclude decoding and display.")
 }

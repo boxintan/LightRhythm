@@ -21,7 +21,7 @@ $annotations=Find-MoireDependency 'org.jetbrains/annotations/13.0'
 $java=Join-Path $JavaHome 'bin/java.exe'
 $base=Join-Path $root 'app/src/main/java/com/example/lightrhythm'
 $sources=@('BandingAnalysis.kt','PeriodSearch.kt','RealtimeFrameProfiles.kt','RealtimeColorBanding.kt',
-    'MoireDetector.kt','MoireRecurrence.kt','MoirePairCache.kt','PixelTiles.kt','RealtimeMoireMonitor.kt') |
+    'MoireDetector.kt','MoireRecurrence.kt','MoirePairCache.kt','MoireSpectrum.kt','PixelTiles.kt','RealtimeMoireMonitor.kt') |
     ForEach-Object {Join-Path (Join-Path $base 'detection') $_}
 $sources+=Get-ChildItem -LiteralPath (Join-Path $base 'model') -Filter '*.kt' -File | Select-Object -ExpandProperty FullName
 $sources+=Join-Path $PSScriptRoot 'BenchmarkRealtimeMoire.kt'
