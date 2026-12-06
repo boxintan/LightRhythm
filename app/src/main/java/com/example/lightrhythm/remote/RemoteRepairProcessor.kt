@@ -4,24 +4,18 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.lightrhythm.PhotoProcessor
 import com.example.lightrhythm.ProcessingResult
-import com.example.lightrhythm.detection.detectBanding
-import com.example.lightrhythm.model.BandingResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
 /**
  * Temporary repair algorithm for the preliminary round.
  *
- * Flow: A's detector runs first on the photo; when it reports banding, its conclusion is
- * summarised into a [RemoteRepairHint] and handed to the cloud model together with the image.
- * The model is the "new algorithm" in this round; B's local repairer is deliberately not
- * called here and remains available for the later switch back.
- *
- * A's raw row arrays never leave the device — only the measured conclusion does.
+ * The photo goes straight to the vision model. A's detection is a separate UI pipeline
+ * (`PhotoDetectionPipeline`) and is deliberately not consulted here — the model inspects the
+ * image itself, whatever A reported. B's local repairer is also not called on this path and
+ * remains available for the later switch back.
  *
  * It implements the same [PhotoProcessor] boundary as the local path, so switching between
  * them is a one-line choice in [selectPhotoProcessor] and deleting this package returns the
@@ -30,7 +24,6 @@ import java.io.ByteArrayOutputStream
 internal class RemoteRepairProcessor(
     private val config: RemoteRepairConfig = RemoteRepairConfig.fromBuildConfig(),
     private val client: RemoteRepairClient = clientFor(config),
-    private val detect: (Bitmap) -> BandingResult = ::detectBanding,
 ) : PhotoProcessor {
 
     override suspend fun process(source: Bitmap, strength: Float): ProcessingResult {
@@ -40,13 +33,6 @@ internal class RemoteRepairProcessor(
         if (strength <= 0f) {
             return ProcessingResult.NotApplied("修复强度为零，未生成修复预览。")
         }
-
-        val context = currentCoroutineContext()
-        // A's detection always runs and is shown in the UI, but its verdict must not block
-        // repair: whatever A reports, the vision model decides on the image itself.
-        val detection = detect(source)
-        context.ensureActive()
-        val hint = RemoteRepairHint.from(detection)
 
         val jpeg = withContext(Dispatchers.IO) {
             ByteArrayOutputStream().use { out ->
@@ -58,7 +44,7 @@ internal class RemoteRepairProcessor(
         } ?: return ProcessingResult.NotApplied("无法编码这张照片，未生成修复预览。")
 
         val repaired = try {
-            client.repair(jpeg, hint, strength)
+            client.repair(jpeg, strength)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

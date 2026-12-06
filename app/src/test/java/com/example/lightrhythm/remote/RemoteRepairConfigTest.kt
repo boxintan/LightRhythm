@@ -40,11 +40,11 @@ class RemoteRepairConfigTest {
     }
 
     @Test
-    fun thePromptStillRepairsWhenTheDetectorIsUnsure() {
-        val prompt = RemoteRepairConfig().promptFor(null)
+    fun thePromptIsIndependentOfTheDetector() {
+        val prompt = RemoteRepairConfig().promptText()
 
-        assertTrue("a null hint must not stop the repair", prompt.contains("检测没有给出明确结论"))
-        assertTrue(prompt.contains("去除所有可见的水平频闪横纹"))
+        assertFalse("no detection evidence must leak into the prompt", prompt.contains("检测结果"))
+        assertTrue(prompt.contains("自行检查整张图片"))
         assertTrue(prompt.contains("不变"))
     }
 

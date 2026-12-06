@@ -5,25 +5,21 @@
 ## 定位
 
 初赛期间把整张照片交给外部视觉模型修复。整个模块放在
-`app/src/main/java/com/example/lightrhythm/remote/`，只通过 A 的公开检测结果和
-`PhotoProcessor` 边界与其余代码相连；B 的本地方案在这个分支上不参与，后续换回时直接
-删掉这个包、改回一行即可。
+`app/src/main/java/com/example/lightrhythm/remote/`，只通过 `PhotoProcessor` 边界与其余
+代码相连；**不读取 A 的检测结果，也不调用 B 的修复算法**。后续换回时删掉这个包、改回一行即可。
 
-## 与 A 的检测的接入方式
+## 与 A 的检测的关系
 
 ```
-照片 → A 的 detectBanding() → BandingResult（界面照常显示）
-         ├─ A 说出了具体结论 → RemoteRepairHint（明暗/彩色、周期行数、通道）→ 拼进提示词
-         └─ A 没看出明确频闪 → hint 为空，提示词改为「自行检查并去除可见频闪」
-       → 无论哪种，都把照片交给云端模型修复 → Preview
+界面展示：照片 → PhotoDetectionPipeline → A 的 BandingResult（只用于显示）
+云端修复：照片 → 压缩 JPEG → 视觉模型 → 修复预览（与 A 无关）
 ```
 
-- **A 的结论不再拦截修复**。A 只是照常运行并输出，供界面展示和增强提示词；修不修、修什么
-  由视觉模型自己看图决定（2026-12-05 调整）。
-- 只传递**结论**。A 的 `rowResidual` / `candidateRowOffsets` 含真实场景内容，不是修复增益，
-  绝不发给模型，也不参与这里的任何计算。
-- 周期取 A 的 `candidatePeriodRows`；纯彩色时取彩色通道的周期。
-- 代价：即使 A 没发现频闪也会发起一次云端请求，每次都计费。
+两条管线互不影响。A 的检测在 `PhotoViewModel` 里独立运行并展示给用户；云端修复不看它的
+任何结论，提示词里也没有「检测结果」这一行（2026-12-06 按要求移除）。
+
+- A 的行序列（`rowResidual`、`candidateRowOffsets` 等）从不发给模型。
+- 每次点修复都会发起一次云端请求，无论 A 怎么判断，每次都计费。
 
 ## 开关方式
 
@@ -74,9 +70,8 @@ private val pipeline = PhotoProcessingPipeline(selectPhotoProcessor())
 
 | 文件 | 职责 |
 | --- | --- |
-| `RemoteRepairConfig` | 配置与开关判断；中文提示词 = 明确的「图片修复任务」+ 内容保持规则 + A 的实测结论 |
-| `RemoteRepairHint` | A 的 `BandingResult` 压缩成中立的结论对象，客户端不依赖 A 的包 |
-| `RemoteRepairClient` | 可替换的接口边界，接收图片 + 检测结论 |
+| `RemoteRepairConfig` | 配置与开关判断；中文提示词 = 明确的「图片修复任务」+ 内容保持规则 |
+| `RemoteRepairClient` | 可替换的接口边界，只接收图片和强度 |
 | `ImageApiJson` | 窄 JSON 转义/取字段，两个协议共用，不引入 JSON 依赖 |
 | `OpenAiImageEditProtocol` | multipart 组装、响应解析（纯 Kotlin，可单测） |
 | `OpenAiCompatibleClient` | `HttpURLConnection` 调 `/images/edits`，不新增依赖 |
@@ -96,19 +91,21 @@ private val pipeline = PhotoProcessingPipeline(selectPhotoProcessor())
 - **不再提修复强度**。之前会拼上 `Strength: subtle/moderate`，低档位等于暗示模型「少改」，
   反而保住横纹；现在一律要求「彻底去除」。
 - **内容保持规则保留但放在后面**，避免「必须完全不变」压过「去横纹」这个主任务。
+- **不拼入 A 的检测结论**：提示词是固定文本，模型自己看图判断（2026-12-06 调整）。
 
 Ark 侧的关键约束（2026-12-05 实测）：
 
 - `image` 接受 `data:image/jpeg;base64,...` 字符串；
 - 必须 `response_format=b64_json`，否则只拿到 24 小时有效的 URL；
 - `watermark` 强制为 `false`，否则「AI生成」水印会烧进修复结果；
-- `size` 传精确的 `宽x高`，由 `JpegSize` + `VolcengineSize` 按原图比例换算到
-  `[921600, 16777216]` 像素、16:1 以内的范围，避免预览被拉伸。
+- `size` 传精确的 `宽x高`，由 `JpegSize` + `VolcengineSize` 按原图比例换算，避免预览被拉伸。
+  像素上限按模型取：Seedream 5.5 为 8,294,400，5.0 Pro 为 16,777,216，5.0 Flash 约 4,624,220，
+  下限统一 921,600。
 
 ## 验证范围
 
-- 单元测试 35 个：multipart 组装、b64/url 解析、异常响应、配置开关、端点拼接、
-  检测结论到提示词的映射、Ark 请求体与响应解析、JPEG 尺寸解析、尺寸换算
+- 单元测试 27 个：multipart 组装、b64/url 解析、异常响应、配置开关、端点拼接、
+  提示词自检、Ark 请求体与响应解析、JPEG 尺寸解析、尺寸换算
 - 与现有 App 代码的集成编译通过（Android 桩库）
 - **真实接口已跑通**：用 512×512 的合成横带图，经 `VolcengineImageClient` 实际调用
   `doubao-seedream-5-0-pro-260628`，返回可用 JPEG，横带被去除、矩形与圆形位置不变，

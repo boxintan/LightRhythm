@@ -25,8 +25,25 @@ class VolcengineSizeTest {
     fun downscalesAHugePhotoIntoTheAllowedPixelRange() {
         val (w, h) = parse(VolcengineSize.fit(6000, 4000))
 
-        assertTrue(w.toLong() * h <= VolcengineSize.MAX_PIXELS)
+        assertTrue(w.toLong() * h <= VolcengineSize.PRO_MAX_PIXELS)
         assertTrue("3:2 must be preserved", kotlin.math.abs(w * 2 - h * 3) <= 12)
+    }
+
+    @Test
+    fun appliesTheTighterCapOfSeedream55() {
+        val (w, h) = parse(
+            VolcengineSize.fit(4000, 3000, VolcengineSize.maxPixelsFor("doubao-seedream-5-5-261028")),
+        )
+
+        assertTrue(w.toLong() * h <= VolcengineSize.V55_MAX_PIXELS)
+        assertTrue("4:3 must be preserved", kotlin.math.abs(w * 3 - h * 4) <= 12)
+    }
+
+    @Test
+    fun picksTheCapFromTheModelName() {
+        assertEquals(VolcengineSize.V55_MAX_PIXELS, VolcengineSize.maxPixelsFor("doubao-seedream-5-5-261028"))
+        assertEquals(VolcengineSize.FLASH_MAX_PIXELS, VolcengineSize.maxPixelsFor("doubao-seedream-5-0-flash-260915"))
+        assertEquals(VolcengineSize.PRO_MAX_PIXELS, VolcengineSize.maxPixelsFor("doubao-seedream-5-0-pro-260628"))
     }
 
     @Test

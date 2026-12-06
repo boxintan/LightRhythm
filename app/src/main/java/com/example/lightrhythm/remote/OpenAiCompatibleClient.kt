@@ -19,7 +19,7 @@ internal class OpenAiCompatibleClient(
     private val config: RemoteRepairConfig,
 ) : RemoteRepairClient {
 
-    override suspend fun repair(image: ByteArray, hint: RemoteRepairHint?, strength: Float): ByteArray =
+    override suspend fun repair(image: ByteArray, strength: Float): ByteArray =
         withContext(Dispatchers.IO) {
             require(config.enabled) { "Remote repair is not configured" }
             val context = currentCoroutineContext()
@@ -29,7 +29,7 @@ internal class OpenAiCompatibleClient(
                 boundary = boundary,
                 fields = mapOf(
                     "model" to config.model,
-                    "prompt" to config.promptFor(hint),
+                    "prompt" to config.promptText(),
                     "n" to "1",
                     "response_format" to "b64_json",
                 ),

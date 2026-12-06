@@ -18,17 +18,17 @@ internal class VolcengineImageClient(
     private val config: RemoteRepairConfig,
 ) : RemoteRepairClient {
 
-    override suspend fun repair(image: ByteArray, hint: RemoteRepairHint?, strength: Float): ByteArray =
+    override suspend fun repair(image: ByteArray, strength: Float): ByteArray =
         withContext(Dispatchers.IO) {
             require(config.enabled) { "Remote repair is not configured" }
             val context = currentCoroutineContext()
 
             val size = JpegSize.parse(image)
-                ?.let { VolcengineSize.fit(it.width, it.height) }
+                ?.let { VolcengineSize.fit(it.width, it.height, VolcengineSize.maxPixelsFor(config.model)) }
                 ?: "2K"
             val body = VolcengineImageProtocol.requestBody(
                 model = config.model,
-                prompt = config.promptFor(hint),
+                prompt = config.promptText(),
                 imageDataUri = VolcengineImageProtocol.imageDataUri(image),
                 size = size,
             )

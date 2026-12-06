@@ -3,17 +3,26 @@ package com.example.lightrhythm.remote
 /**
  * Fits a photo's dimensions into the range Ark's image API accepts.
  *
- * Measured against the real endpoint on 2026-12-05: explicit `WxH` is accepted, total pixels
- * must stay within [921_600, 16_777_216] and the aspect ratio within 1:16..16:1. Preserving the
+ * Limits differ per model tier (verified against the official docs on 2026-12-06):
+ * Seedream 5.5 allows up to 8,294,400 pixels, 5.0 Pro 16,777,216, 5.0 Flash about 4.6 M.
+ * The minimum is 921,600 and the aspect ratio must stay within 1:16..16:1. Preserving the
  * aspect ratio matters here — a different one would stretch the repair preview.
  */
 internal object VolcengineSize {
 
     const val MIN_PIXELS = 921_600L
-    const val MAX_PIXELS = 16_777_216L
+    const val PRO_MAX_PIXELS = 16_777_216L
+    const val V55_MAX_PIXELS = 8_294_400L
+    const val FLASH_MAX_PIXELS = 4_624_220L
     private const val MAX_ASPECT = 16.0
 
-    fun fit(width: Int, height: Int): String {
+    fun maxPixelsFor(model: String): Long = when {
+        model.contains("5-5") -> V55_MAX_PIXELS
+        model.contains("flash", ignoreCase = true) -> FLASH_MAX_PIXELS
+        else -> PRO_MAX_PIXELS
+    }
+
+    fun fit(width: Int, height: Int, maxPixels: Long = PRO_MAX_PIXELS): String {
         require(width > 0 && height > 0) { "Invalid image size $width x $height" }
         var w = width.toDouble()
         var h = height.toDouble()
@@ -24,7 +33,7 @@ internal object VolcengineSize {
         val pixels = w * h
         val scale = when {
             pixels < MIN_PIXELS -> kotlin.math.sqrt(MIN_PIXELS / pixels)
-            pixels > MAX_PIXELS -> kotlin.math.sqrt(MAX_PIXELS / pixels)
+            pixels > maxPixels -> kotlin.math.sqrt(maxPixels / pixels)
             else -> 1.0
         }
         w *= scale
@@ -37,7 +46,7 @@ internal object VolcengineSize {
             outW += 2
             outH += 2
         }
-        while (outW.toLong() * outH > MAX_PIXELS) {
+        while (outW.toLong() * outH > maxPixels) {
             outW -= 2
             outH -= 2
         }

@@ -44,20 +44,17 @@ internal data class RemoteRepairConfig(
      * Written in Chinese for Doubao/Seedream, and phrased as an edit command in the first
      * sentence: without that, the model tends to describe or lightly re-render the photo
      * instead of removing the banding. The strength slider is deliberately not mentioned —
-     * a "subtle" hint can talk the model out of editing at all.
+     * a "subtle" hint can talk the model out of editing at all. A's detection is not
+     * mentioned either: the model inspects the image itself.
      */
-    fun promptFor(hint: RemoteRepairHint?): String {
-        val measurement = hint?.let {
-            "检测结果：${it.chineseDescription}。请只修复这些横纹，不要保留任何条纹。"
-        } ?: "检测没有给出明确结论；请自行检查整张图片，去除所有可见的水平频闪横纹。"
-        return "${prompt.trimEnd()} $measurement"
-    }
+    fun promptText(): String = prompt.trimEnd()
 
     companion object {
         const val DEFAULT_PROMPT =
             "这是一张需要修复的照片。请直接输出修复后的图片，不要描述、识别或分析图片内容。" +
                 "画面中存在拍摄屏幕或 LED 时产生的水平频闪横纹，表现为周期性的明暗条纹或偏红、偏蓝的彩色条纹。" +
-                "请彻底去除这些横纹，使受影响区域恢复均匀；除此之外，保持场景内容、构图、文字、人脸和边缘不变。"
+                "请自行检查整张图片，彻底去除所有可见横纹，使受影响区域恢复均匀；" +
+                "除此之外，保持场景内容、构图、文字、人脸和边缘不变。"
 
         const val DEFAULT_OPENAI_MODEL = "gpt-image-1"
         const val DEFAULT_VOLCENGINE_MODEL = "doubao-seedream-5-0-pro-260628"
