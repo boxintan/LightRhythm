@@ -28,6 +28,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import com.example.lightrhythm.camera.CurtainCameraActivity
+import com.example.lightrhythm.restoration.RestorationMode
 
 @Composable
 internal fun PhotoImportRoute(model: PhotoViewModel, modifier: Modifier = Modifier) {
@@ -48,6 +49,8 @@ internal fun PhotoImportRoute(model: PhotoViewModel, modifier: Modifier = Modifi
         onDetectPhoto = model::detectAgain,
         neutralBackground = model.neutralBackground,
         onNeutralBackgroundChange = model::changeNeutralBackground,
+        restorationMode = model.restorationMode,
+        onRestorationModeChange = model::selectRestorationMode,
         onSelectPhoto = {
             try {
                 picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
@@ -86,6 +89,8 @@ internal fun PhotoImportScreen(
     showOriginal: Boolean = false,
     onShowOriginalChange: (Boolean) -> Unit = {},
     onOpenCamera: (() -> Unit)? = null,
+    restorationMode: RestorationMode = RestorationMode.AUTO,
+    onRestorationModeChange: (RestorationMode) -> Unit = {},
 ) {
     val busy = loading || detecting || processing || saving
     val controls: @Composable (Modifier) -> Unit = { area ->
@@ -106,6 +111,22 @@ internal fun PhotoImportScreen(
             }
             detectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             detection?.let { DetectionResultCard(it) }
+            if (bitmap != null) {
+                var showModes by remember { mutableStateOf(false) }
+                Box {
+                    OutlinedButton(onClick = { showModes = true }, enabled = !busy) {
+                        Text("修复方式 · ${restorationMode.title}")
+                    }
+                    DropdownMenu(expanded = showModes, onDismissRequest = { showModes = false }) {
+                        RestorationMode.entries.forEach { mode ->
+                            DropdownMenuItem(text = { Text(mode.title) }, onClick = {
+                                onRestorationModeChange(mode)
+                                showModes = false
+                            })
+                        }
+                    }
+                }
+            }
             Button(onClick = onProcessPhoto, enabled = bitmap != null && !busy) {
                 Text("生成修复预览")
             }

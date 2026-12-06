@@ -117,6 +117,8 @@ class PhotoDetectionIntegrationTest {
             val before = file.readBytes()
             compose.setContent { MaterialTheme { PhotoImportWithSample(Uri.fromFile(file)) } }
             awaitText("疑似明暗横纹")
+            compose.onNodeWithText("修复方式 · 自动").performScrollTo().performClick()
+            compose.onNodeWithText("明暗频闪", substring = false).performClick()
             compose.onNodeWithText("生成修复预览").performScrollTo().performClick()
             awaitText("修复预览耗时：")
             compose.onNodeWithContentDescription("修复预览").assertIsDisplayed()

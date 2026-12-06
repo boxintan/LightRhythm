@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.example.lightrhythm.restoration.RestorationMode
+import com.example.lightrhythm.restoration.restoreBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -16,7 +18,9 @@ import kotlinx.coroutines.withContext
 internal class PhotoViewModel(application: Application, private val saved: SavedStateHandle) :
     AndroidViewModel(application) {
     private val context = application.applicationContext
-    private val pipeline = PhotoProcessingPipeline(BandingPhotoProcessor)
+    var restorationMode by mutableStateOf(saved.get<String>("restorationMode")
+        ?.let { stored -> RestorationMode.entries.firstOrNull { it.name == stored } } ?: RestorationMode.AUTO)
+        private set
     var neutralBackground by mutableStateOf(saved.get<Boolean>("neutralBackground") ?: false)
         private set
     var bitmap by mutableStateOf<Bitmap?>(null)
@@ -95,6 +99,13 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         detectAgain()
     }
 
+    fun selectRestorationMode(value: RestorationMode) {
+        if (busy || value == restorationMode) return
+        restorationMode = value
+        saved["restorationMode"] = value.name
+        clearRepair()
+    }
+
     private suspend fun analyze(source: Bitmap) {
         detecting = true
         detection = null
@@ -136,44 +147,40 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
     fun process() {
         val source = bitmap ?: return
         if (busy) return
-        if (detection?.result?.localizedStripes?.isNotEmpty() == true) {
-            processingMessage = "局部条纹暂不支持修复，未生成修复预览。"
-            return
+        val mode = restorationMode
+        val evidence = detection
+        val detectedMoire = evidence?.moire?.isSuspected == true
+        if (mode == RestorationMode.AUTO && !detectedMoire && evidence?.result?.broadColorEvidence == null) {
+            if (evidence?.result?.localizedStripes?.isNotEmpty() == true) {
+                processingMessage = "局部条纹暂不支持修复，未生成修复预览。"
+                return
+            }
+            if (evidence?.result?.localBandingEvidence != null) {
+                processingMessage = "局部或倾斜横纹暂不支持修复，未生成修复预览。"
+                return
+            }
         }
-        if (detection?.result?.localBandingEvidence != null) {
-            processingMessage = "局部或倾斜横纹暂不支持修复，未生成修复预览。"
-            return
-        }
-        if (detection?.moire?.isSuspected == true) {
-            processingMessage = "疑似摩尔纹暂不支持修复，未生成修复预览。"
-            return
-        }
-        if (detection?.result?.broadColorEvidence != null) {
-            processingMessage = "宽幅颜色横带暂不支持修复，未生成修复预览。"
-            return
-        }
-        if (!busy) {
-            processing = true
-            clearRepair()
-            viewModelScope.launch {
-                try {
-                    val timed = pipeline.run(source, strength = 1f)
-                    when (val result = timed.result) {
-                        ProcessingResult.NotIntegrated ->
-                            processingMessage = "算法尚未接入，未生成修复结果。"
-                        is ProcessingResult.NotApplied -> processingMessage = result.message
-                        is ProcessingResult.Preview -> {
-                            repairedPreview = result.bitmap
-                            processingMessage = "修复预览耗时：${timed.elapsedMs} ms"
-                        }
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    processingMessage = "处理失败，请重试。原始照片未被修改。"
-                } finally {
-                    processing = false
+        processing = true
+        clearRepair()
+        viewModelScope.launch {
+            try {
+                val start = SystemClock.elapsedRealtime()
+                val preview = withContext(Dispatchers.Default) {
+                    restoreBitmap(source, mode, moireEvidence = detectedMoire)
                 }
+                if (preview == null) {
+                    processingMessage = "当前照片的修复证据不足，保留原图。"
+                } else {
+                    repairedPreview = preview.bitmap
+                    val elapsed = SystemClock.elapsedRealtime() - start
+                    processingMessage = "修复预览耗时：$elapsed ms · ${preview.label}"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                processingMessage = "处理失败，请重试。原始照片未被修改。"
+            } finally {
+                processing = false
             }
         }
     }

@@ -26,9 +26,6 @@ class BroadColorPhotoTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithText("疑似宽幅色带").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("疑似宽幅色带").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("颜色候选周期：", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("生成修复预览").performScrollTo().performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("宽幅颜色横带暂不支持修复", substring = true).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription("修复预览").assertDoesNotExist()
         compose.onNode(isToggleable()).performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("未发现明确的周期横纹").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("疑似宽幅色带").assertDoesNotExist()

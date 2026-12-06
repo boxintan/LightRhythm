@@ -28,7 +28,7 @@ class CurtainCameraUiTest {
                 compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
             }
         }
-        compose.onNodeWithText("彩色修复 · ", substring = true).assertExists()
+        compose.onNodeWithText("实时修复 · ", substring = true).assertExists()
         compose.onNodeWithText("明暗检测 · ", substring = true).assertExists()
         compose.onNodeWithText("彩色检测 · ", substring = true).assertExists()
         compose.onNodeWithText("原图摩尔纹 · ", substring = true).assertExists()

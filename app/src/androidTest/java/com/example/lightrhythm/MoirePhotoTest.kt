@@ -17,10 +17,10 @@ import java.io.File
 /** Private fixtures supplied with -e detectionSampleDirectory; never packaged in the APK. */
 class MoirePhotoTest {
     @get:Rule val compose = createComposeRule()
-    @Test fun photo07ShowsCandidateAndBlocksBandingRepair() = verifyCandidate("07.jpg")
-    @Test fun photo08ShowsCandidateAndBlocksBandingRepair() = verifyCandidate("08.jpg")
-    @Test fun photo10ShowsCandidateAndBlocksBandingRepair() = verifyCandidate("10.jpg")
-    @Test fun photo12ShowsCandidateAndBlocksBandingRepair() = verifyCandidate("12.jpg")
+    @Test fun photo07ShowsCandidate() = verifyCandidate("07.jpg")
+    @Test fun photo08ShowsCandidate() = verifyCandidate("08.jpg")
+    @Test fun photo10ShowsCandidate() = verifyCandidate("10.jpg")
+    @Test fun photo12ShowsCandidate() = verifyCandidate("12.jpg")
     @Test fun photos07And08RetainCandidatesAt960() {
         assumeTrue("ImageDecoder requires Android 9 or newer", Build.VERSION.SDK_INT >= 28)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -56,8 +56,6 @@ class MoirePhotoTest {
         compose.setContent { MaterialTheme { PhotoImportWithSample(Uri.fromFile(file)) } }
         compose.waitUntil(15_000) { compose.onAllNodesWithText("疑似摩尔纹").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("疑似摩尔纹").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("生成修复预览").performScrollTo().performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("疑似摩尔纹暂不支持修复", substring = true).fetchSemanticsNodes().isNotEmpty() }
         assertArrayEquals(before, file.readBytes())
     }
 }

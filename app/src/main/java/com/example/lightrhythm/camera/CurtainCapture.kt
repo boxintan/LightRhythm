@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.lightrhythm.decodePhotoPreview
+import com.example.lightrhythm.restoration.restoreBitmap
 import com.example.lightrhythm.savePhotoPreview
 import java.io.File
 import kotlin.math.max
@@ -43,7 +44,7 @@ internal class CurtainCaptureModel(application: Application) : AndroidViewModel(
         message = "拍照失败，请重试。"
     }
 
-    fun process(file: File, selectedRegion: CurtainRegion?, rotation: Int, liveEvidence: Boolean, automatic: Boolean) {
+    fun process(file: File, selectedRegion: CurtainRegion?, rotation: Int) {
         viewModelScope.launch {
             try {
                 val context = getApplication<Application>()
@@ -57,7 +58,7 @@ internal class CurtainCaptureModel(application: Application) : AndroidViewModel(
                     }
                 }
                 review = withContext(Dispatchers.Default) {
-                    assessStill(original, selectedRegion, rotation, liveEvidence, automatic)
+                    assessStill(original, selectedRegion, rotation)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -99,31 +100,14 @@ internal class CurtainCaptureModel(application: Application) : AndroidViewModel(
     }
 }
 
-private fun assessStill(
-    original: Bitmap, selectedRegion: CurtainRegion?, rotation: Int, liveEvidence: Boolean, automatic: Boolean,
-): CurtainStill {
-    if (selectedRegion == null) return CurtainStill(original, null, "取景时未定位到幕布，已保留原始照片。")
+private fun assessStill(original: Bitmap, selectedRegion: CurtainRegion?, rotation: Int): CurtainStill {
     val sensor = original.rotated(-rotation)
     try {
-        val previewRegion = selectedRegion.inSensorCoordinates(rotation)
-        val sensorRegion = if (automatic) {
-            CurtainLocator.locate(sensor)?.takeIf { it.isNear(previewRegion) }
-                ?: return CurtainStill(original, null, "拍下的照片中无法确认同一幕布，已保留原始照片。")
-        } else previewRegion
-        val geometry = FrameGeometry(sensor.width, sensor.height, rotation)
-        val input = CurtainFrameInput(1, 0, geometry, sensorRegion) { y, row ->
-            sensor.getPixels(row, 0, geometry.width, 0, y, geometry.width, 1)
-        }
-        val fresh = ProjectionBandingEngine().analyze(input, still = true)
-        val correction = fresh.correction?.takeIf { it.matches(input.id, geometry.height) }
-            ?: return CurtainStill(original, null, fresh.message)
-        if (!liveEvidence) {
-            return CurtainStill(original, null, "取景时还未确认彩色横带干扰，已保留原始照片。")
-        }
-        val fixed = repairCurtainPhoto(sensor, sensorRegion, correction)
-        val upright = fixed.rotated(rotation)
-        if (upright !== fixed) fixed.recycle()
-        return CurtainStill(original, upright, "已针对这张照片重新计算幕布内的修复预览。")
+        val restored = restoreBitmap(sensor, region = selectedRegion?.inSensorCoordinates(rotation), sensorRows = true)
+            ?: return CurtainStill(original, null, "当前照片的修复证据不足，保留原图。")
+        val upright = restored.bitmap.rotated(rotation)
+        if (upright !== restored.bitmap) restored.bitmap.recycle()
+        return CurtainStill(original, upright, "已重新计算${restored.label}修复预览。")
     } finally {
         if (sensor !== original) sensor.recycle()
     }

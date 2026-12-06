@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.example.lightrhythm.model.RealtimeDetectionStatus
+import com.example.lightrhythm.restoration.restoreBitmap
 import com.example.lightrhythm.ui.theme.LightRhythmTheme
 import java.io.File
 import java.util.UUID
@@ -59,8 +61,6 @@ class CurtainCameraActivity : ComponentActivity() {
     private var moireMessage by mutableStateOf<String?>(null)
     private var neutralSource by mutableStateOf(false)
     private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
-    private val liveAssessment = AtomicReference<LiveAssessment?>()
-    private val engine: CurtainBandingEngine = ProjectionBandingEngine()
     private var analyzedStream = -1L // Camera worker only
     private var lastPostedStatus: String? = null
     private var lastPostedLumaStatus: String? = null
@@ -162,46 +162,49 @@ class CurtainCameraActivity : ComponentActivity() {
         val selection = frame.selection ?: return
         if (selection.revision != settings.revision) return
         if (selection.streamId != analyzedStream) {
-            engine.reset()
             analyzedStream = selection.streamId
             lastPostedStatus = null
         }
         val sensorRegion = selection.sensorRegion
-        val analysis = when {
-            settings.editing -> CurtainAnalysis("正在调整修复范围")
-            sensorRegion == null -> CurtainAnalysis(SEARCHING)
-            else -> try {
-                engine.analyze(frame.input(sensorRegion))
-            } catch (_: Exception) {
-                engine.reset()
-                CurtainAnalysis("无法分析当前画面，显示原画面")
-            }
-        }
-        if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) return
-        val now = SystemClock.elapsedRealtimeNanos()
-        val correction = analysis.correction?.takeIf {
-            now - frame.receivedNanos <= PREVIEW_BUDGET_NANOS && it.matches(frame.id, frame.geometry.height)
-        }
         val evidence = frame.lumaEvidence?.takeIf {
             it.streamId == selection.streamId && it.timestampNs == frame.timestampNanos
         }
-        val uprightRegion = sensorRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
-        liveAssessment.set(uprightRegion?.let {
-            LiveAssessment(settings.revision, frame.receivedNanos, frame.geometry.rotation, it,
-                evidence.curtainColorConfirmed(selection.streamId, frame.timestampNanos) || correction != null)
-        })
-        preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default, correction))
-        val message = if (analysis.correction != null && correction == null) "当前帧校正超时，显示原画面" else analysis.message
         val rolling = frame.rollingEvidence?.takeIf {
             val observed = it.timestampNs
             it.streamId == frame.sessionId && observed != null &&
                 frame.timestampNanos - observed in 0..150_000_000L
         }
+        val hasLumaEvidence = rolling?.isSuspected == true ||
+            evidence?.luminanceStatus == RealtimeDetectionStatus.TEMPORAL_CANDIDATE
+        val moireEvidence = frame.moireEvidence?.takeIf {
+            it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos
+        }
+        val restored = if (settings.editing ||
+            SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS) null else try {
+            restoreBitmap(frame.bitmap, region = sensorRegion, allowLuma = hasLumaEvidence,
+                moireEvidence = moireEvidence?.isSuspected == true, realtime = true)
+        } catch (_: Exception) { null }
+        if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) {
+            restored?.bitmap?.recycle()
+            return
+        }
+        val overdue = SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS
+        val fixed = if (overdue) {
+            restored?.bitmap?.recycle()
+            null
+        } else restored
+        val uprightRegion = sensorRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
+        preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default,
+            correction = null, restored = fixed?.let { RestoredPreview(frame.id, it.bitmap) }))
+        val message = when {
+            settings.editing -> "正在调整修复范围"
+            fixed != null -> "本帧已校正${fixed.label}"
+            overdue -> "当前帧校正超时，显示原画面"
+            else -> "正在分析干扰，显示原画面"
+        }
         val luma = evidence.curtainStatus(rolling)
         val color = evidence.curtainColorStatus()
-        val moire = frame.moireEvidence?.takeIf {
-            it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos
-        }.curtainMoireStatus()
+        val moire = moireEvidence.curtainMoireStatus()
         if (lastPostedStatus != message || lastPostedRegion != uprightRegion || lastPostedLumaStatus != luma ||
             lastPostedColorStatus != color || lastPostedMoireStatus != moire) {
             lastPostedStatus = message
@@ -234,7 +237,6 @@ class CurtainCameraActivity : ComponentActivity() {
         frameSettings.set(settings)
         lumaMessage = null
         colorMessage = null
-        liveAssessment.set(null)
         preview?.setCorrectionRevision(settings.revision)
     }
 
@@ -243,11 +245,6 @@ class CurtainCameraActivity : ComponentActivity() {
         val current = geometry ?: return
         val settings = frameSettings.get()
         if (settings.editing || !captureModel.beginCapture()) return
-        val assessment = liveAssessment.get()?.takeIf {
-            it.revision == settings.revision && it.rotation == current.rotation &&
-                SystemClock.elapsedRealtimeNanos() - it.receivedNanos <= CAPTURE_REGION_MAX_AGE_NANOS
-        }
-        val selectedRegion = settings.manualRegion ?: assessment?.uprightRegion
         val folder = File(filesDir, "camera-originals")
         if (!folder.isDirectory && !folder.mkdirs()) {
             captureModel.captureFailed()
@@ -258,8 +255,7 @@ class CurtainCameraActivity : ComponentActivity() {
             camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
                 ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                        captureModel.process(file, selectedRegion, current.rotation,
-                            assessment?.hasColorEvidence == true, settings.manualRegion == null)
+                        captureModel.process(file, settings.manualRegion, current.rotation)
                     }
 
                     override fun onError(exception: ImageCaptureException) {
@@ -312,7 +308,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 if (authorized && !ready && error == null) CircularProgressIndicator()
             }
             if (geometry != null) {
-                Text("彩色修复 · " + detectionMessage)
+                Text("实时修复 · " + detectionMessage)
                 lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
                 colorMessage?.let { Text("彩色检测 · " + it, style = MaterialTheme.typography.bodySmall) }
                 moireMessage?.let { Text("原图摩尔纹 · " + it, style = MaterialTheme.typography.bodySmall) }
@@ -384,21 +380,7 @@ class CurtainCameraActivity : ComponentActivity() {
     }
 }
 
-private const val SEARCHING = "正在定位幕布，请将幕布四边纳入画面"
-private const val CAPTURE_REGION_MAX_AGE_NANOS = 300_000_000L
-
-private data class LiveAssessment(
-    val revision: Long,
-    val receivedNanos: Long,
-    val rotation: Int,
-    val uprightRegion: CurtainRegion,
-    val hasColorEvidence: Boolean,
-)
-
-private fun CameraFrame.input(region: CurtainRegion) =
-    CurtainFrameInput(id, timestampNanos, geometry, region) { row, pixels ->
-        bitmap.getPixels(pixels, 0, geometry.width, 0, row, geometry.width, 1)
-    }
+private const val SEARCHING = "等待相机画面"
 
 @Composable
 private fun CurtainOverlay(
