@@ -412,7 +412,8 @@ class CurtainCameraActivity : ComponentActivity() {
                                 },
                             )
                         }
-                        Text("实时修复 · " + detectionMessage, style = MaterialTheme.typography.bodyMedium)
+                        val previewMessage = if (showCorrected) detectionMessage else "显示当前快门的原画面"
+                        Text("实时修复 · " + previewMessage, style = MaterialTheme.typography.bodyMedium)
                         lumaMessage?.let { Text("明暗检测 · " + it, style = MaterialTheme.typography.bodySmall) }
                         colorMessage?.let { Text("彩色检测 · " + it, style = MaterialTheme.typography.bodySmall) }
                         moireMessage?.let { Text("原图摩尔纹 · " + it, style = MaterialTheme.typography.bodySmall) }

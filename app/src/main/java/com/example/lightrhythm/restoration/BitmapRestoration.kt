@@ -22,7 +22,7 @@ internal fun restoreBitmap(
     val outcome = ArtifactRestoration.restore(
         pixels, source.width, source.height, mode, strength, region?.let { it::weight },
         allowLuma = allowLuma, moireEvidence = moireEvidence,
-        analysisLimit = if (realtime) 256 else 384, lumaAcrossColumns = !sensorRows,
+        analysisLimit = if (realtime) 256 else 384, lumaAcrossColumns = !sensorRows, parallelRows = realtime,
     ) ?: return null
     return RestoredBitmap(
         Bitmap.createBitmap(outcome.pixels, source.width, source.height, Bitmap.Config.ARGB_8888),

@@ -1,5 +1,6 @@
 package com.example.lightrhythm.restoration
 
+import java.util.stream.IntStream
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -24,6 +25,7 @@ object ArtifactRestoration {
         moireEvidence: Boolean = false,
         analysisLimit: Int = 384,
         lumaAcrossColumns: Boolean = true,
+        parallelRows: Boolean = false,
     ): RestorationResult? {
         require(width in 1..8192 && height in 1..8192 && pixels.size == width * height)
         require(analysisLimit in 128..640)
@@ -49,54 +51,68 @@ object ArtifactRestoration {
         val rendered = pixels.copyOf()
         val gridX = Array(width) { axisSample(it, width, image.width) }
         val gridY = Array(height) { axisSample(it, height, image.height) }
-        var changes = 0
-        for (y in 0 until height) {
-            val sy = gridY[y]
-            val rowGain = luma?.takeUnless { it.columns }?.gains?.sample(sy) ?: 1f
-            val colorLuma = if (luma == null) color?.luma?.sample(sy) ?: 0f else 0f
-            for (x in 0 until width) {
-                val index = y * width + x
-                val pixel = pixels[index]
-                if (pixel ushr 24 != 255) continue
-                val sx = gridX[x]
-                val regionWeight = region?.invoke((x + .5f) / width, (y + .5f) / height) ?: 1f
-                if (regionWeight < .001f) continue
-                val red = (pixel ushr 16 and 255).toFloat()
-                val green = (pixel ushr 8 and 255).toFloat()
-                val blue = (pixel and 255).toFloat()
-                val y0 = luma(red, green, blue)
-                val saturation = maxOf(red, green, blue) - minOf(red, green, blue)
-                val chromaWeight = when {
-                    moire != null -> strength * moire.surface.sample(image.width, sx, sy) *
-                        ramp(y0, image.surfaceThreshold - 60f, image.surfaceThreshold - 19f) *
-                        (1f - ramp(saturation, 78f, 140f))
-                    color != null -> strength * image.chromaWeight.sample(image.width, sx, sy) *
-                        ramp(y0, image.surfaceThreshold - 48f, image.surfaceThreshold - 12f) *
-                        (1f - ramp(saturation, 72f, 134f))
-                    else -> 0f
+
+        fun renderRows(rows: IntRange): Int {
+            var changes = 0
+            for (y in rows) {
+                val sy = gridY[y]
+                val rowGain = luma?.takeUnless { it.columns }?.gains?.sample(sy) ?: 1f
+                val colorLuma = if (luma == null) color?.luma?.sample(sy) ?: 0f else 0f
+                for (x in 0 until width) {
+                    val index = y * width + x
+                    val pixel = pixels[index]
+                    if (pixel ushr 24 != 255) continue
+                    val sx = gridX[x]
+                    val regionWeight = region?.invoke((x + .5f) / width, (y + .5f) / height) ?: 1f
+                    if (regionWeight < .001f) continue
+                    val red = (pixel ushr 16 and 255).toFloat()
+                    val green = (pixel ushr 8 and 255).toFloat()
+                    val blue = (pixel and 255).toFloat()
+                    val y0 = luma(red, green, blue)
+                    val saturation = maxOf(red, green, blue) - minOf(red, green, blue)
+                    val chromaWeight = when {
+                        moire != null -> strength * moire.surface.sample(image.width, sx, sy) *
+                            ramp(y0, image.surfaceThreshold - 60f, image.surfaceThreshold - 19f) *
+                            (1f - ramp(saturation, 78f, 140f))
+                        color != null -> strength * image.chromaWeight.sample(image.width, sx, sy) *
+                            ramp(y0, image.surfaceThreshold - 48f, image.surfaceThreshold - 12f) *
+                            (1f - ramp(saturation, 72f, 134f))
+                        else -> 0f
+                    }
+                    val blue0 = blue - y0
+                    val red0 = red - y0
+                    var db = color?.blue?.sample(image.width, sx, sy) ?: 0f
+                    var dr = color?.red?.sample(image.width, sx, sy) ?: 0f
+                    var fineLuma = 0f
+                    if (moire != null && chromaWeight > .001f) {
+                        val local = moire.weight.sample(image.width, sx, sy)
+                        db += (moire.blue.sample(image.width, sx, sy) - blue0).coerceIn(-64f, 64f) * local
+                        dr += (moire.red.sample(image.width, sx, sy) - red0).coerceIn(-64f, 64f) * local
+                        val base = image.y.sample(image.width, sx, sy)
+                        val detail = y0 - base
+                        val edge = 1f - ramp(abs(detail), 7f, 22f)
+                        val fineWave = detail.coerceIn(-7f, 7f) * .75f *
+                            moire.flatLuma.sample(image.width, sx, sy)
+                        fineLuma = (moire.luma.sample(image.width, sx, sy) - fineWave) * local * edge * chromaWeight
+                    }
+                    val gain = if (luma?.columns == true) luma.gains.sample(sx) else rowGain
+                    val dy = y0 * (gain - 1f) * strength * regionWeight + colorLuma * chromaWeight + fineLuma
+                    if (maxOf(abs(dy), abs(db * chromaWeight), abs(dr * chromaWeight)) < .45f) continue
+                    rendered[index] = encode(y0 + dy, blue0 + db * chromaWeight, red0 + dr * chromaWeight)
+                    if (rendered[index] != pixel) changes++
                 }
-                val blue0 = blue - y0
-                val red0 = red - y0
-                var db = color?.blue?.sample(image.width, sx, sy) ?: 0f
-                var dr = color?.red?.sample(image.width, sx, sy) ?: 0f
-                var fineLuma = 0f
-                if (moire != null && chromaWeight > .001f) {
-                    val local = moire.weight.sample(image.width, sx, sy)
-                    db += (moire.blue.sample(image.width, sx, sy) - blue0).coerceIn(-64f, 64f) * local
-                    dr += (moire.red.sample(image.width, sx, sy) - red0).coerceIn(-64f, 64f) * local
-                    val base = image.y.sample(image.width, sx, sy)
-                    val detail = y0 - base
-                    val edge = 1f - ramp(abs(detail), 7f, 22f)
-                    val fineWave = detail.coerceIn(-7f, 7f) * .75f *
-                        moire.flatLuma.sample(image.width, sx, sy)
-                    fineLuma = (moire.luma.sample(image.width, sx, sy) - fineWave) * local * edge * chromaWeight
-                }
-                val gain = if (luma?.columns == true) luma.gains.sample(sx) else rowGain
-                val dy = y0 * (gain - 1f) * strength * regionWeight + colorLuma * chromaWeight + fineLuma
-                if (maxOf(abs(dy), abs(db * chromaWeight), abs(dr * chromaWeight)) < .45f) continue
-                rendered[index] = encode(y0 + dy, blue0 + db * chromaWeight, red0 + dr * chromaWeight)
-                if (rendered[index] != pixel) changes++
             }
+            return changes
+        }
+
+        // Each task writes disjoint rows. The current frame is published only after every row completes.
+        val workers = if (parallelRows && pixels.size >= 160_000) {
+            Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+        } else 1
+        val changes = if (workers == 1) renderRows(0 until height) else {
+            IntStream.range(0, workers).parallel().map { worker ->
+                renderRows(worker * height / workers until (worker + 1) * height / workers)
+            }.sum()
         }
         return if (changes == 0) null else RestorationResult(rendered, modes, changes)
     }
@@ -239,13 +255,23 @@ internal fun boxMean(values: FloatArray, width: Int, height: Int, radius: Int): 
             horizontal[offset + x] = sum / (min(width - 1, x + radius) - max(0, x - radius) + 1)
         }
     }
-    for (x in 0 until width) {
-        var sum = 0f
-        for (y in 0 until min(height, radius)) sum += horizontal[y * width + x]
-        for (y in 0 until height) {
-            if (y + radius < height) sum += horizontal[(y + radius) * width + x]
-            if (y > radius) sum -= horizontal[(y - radius - 1) * width + x]
-            result[y * width + x] = sum / (min(height - 1, y + radius) - max(0, y - radius) + 1)
+    // Each column keeps the same accumulation order while the image is read one row at a time.
+    val columnSums = FloatArray(width)
+    for (y in 0 until min(height, radius)) {
+        val offset = y * width
+        for (x in 0 until width) columnSums[x] += horizontal[offset + x]
+    }
+    for (y in 0 until height) {
+        val offset = y * width
+        val entering = if (y + radius < height) (y + radius) * width else -1
+        val leaving = if (y > radius) (y - radius - 1) * width else -1
+        val count = min(height - 1, y + radius) - max(0, y - radius) + 1
+        for (x in 0 until width) {
+            var sum = columnSums[x]
+            if (entering >= 0) sum += horizontal[entering + x]
+            if (leaving >= 0) sum -= horizontal[leaving + x]
+            columnSums[x] = sum
+            result[offset + x] = sum / count
         }
     }
     return result

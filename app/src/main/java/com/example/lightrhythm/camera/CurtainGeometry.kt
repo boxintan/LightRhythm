@@ -11,6 +11,12 @@ internal data class CurtainRegion(val corners: List<CurtainPoint>) {
         require(corners.size == 4)
     }
 
+    private val edgeLengths = FloatArray(corners.size) { i ->
+        val a = corners[i]
+        val b = corners[(i + 1) % corners.size]
+        hypot(b.x - a.x, b.y - a.y)
+    }
+
     fun moveCorner(index: Int, point: CurtainPoint): CurtainRegion {
         val points = corners.toMutableList()
         points[index] = CurtainPoint(point.x.coerceIn(0f, 1f), point.y.coerceIn(0f, 1f))
@@ -44,7 +50,7 @@ internal data class CurtainRegion(val corners: List<CurtainPoint>) {
             val dy = b.y - a.y
             val cross = dx * (y - a.y) - dy * (x - a.x)
             if (cross <= 0f) return 0f
-            distance = min(distance, cross / hypot(dx, dy))
+            distance = min(distance, cross / edgeLengths[i])
         }
         val t = (distance / FEATHER).coerceAtMost(1f)
         return t * t * (3f - 2f * t)

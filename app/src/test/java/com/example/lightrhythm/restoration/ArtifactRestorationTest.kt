@@ -6,6 +6,7 @@ import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -132,6 +133,37 @@ class ArtifactRestorationTest {
             if ((i % width + .5f) / width !in .30f.. .78f || source[i] ushr 24 != 255) {
                 assertTrue(source[i] == output[i])
             }
+        }
+    }
+
+    @Test fun parallelPreviewMatchesSequentialPixelsAndPreservesTheSelection() {
+        val width = 640
+        val height = 481
+        val region = { x: Float, y: Float ->
+            if (x in 0.12f..0.90f && y in 0.06f..0.94f) 1f else 0f
+        }
+
+        for (mode in listOf(RestorationMode.COLOR_BANDS, RestorationMode.MOIRE)) {
+            val source = IntArray(width * height) { index ->
+                val x = index % width
+                val y = index / width
+                val base = if (y % 53 in 10..13 && x % 39 in 11..26) 58 else 174
+                val phase = if (mode == RestorationMode.COLOR_BANDS) y * 2.1 / height
+                    else y / 36.0 + x * x / 26000.0
+                val wave = (26 * sin(2 * PI * phase)).roundToInt()
+                rgb(base + wave, base, base - wave)
+            }
+            val original = source.copyOf()
+            val sequential = requireNotNull(ArtifactRestoration.restore(
+                source, width, height, mode, region = region, analysisLimit = 256,
+            ))
+            val parallel = requireNotNull(ArtifactRestoration.restore(
+                source, width, height, mode, region = region, analysisLimit = 256, parallelRows = true,
+            ))
+            assertEquals(sequential.modes, parallel.modes)
+            assertEquals(sequential.changedPixels, parallel.changedPixels)
+            assertArrayEquals(sequential.pixels, parallel.pixels)
+            assertArrayEquals(original, source)
         }
     }
 
