@@ -5,6 +5,7 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.util.Log
 import androidx.camera.camera2.interop.applyCamera2InteropAsync
 import androidx.camera.core.CameraControl
 import androidx.camera.core.ImageProxy
@@ -60,6 +61,7 @@ internal class CurtainAntiFlicker(
     private val cameraActive: () -> Boolean,
     private val report: (AntiFlickerStatus) -> Unit,
 ) {
+    private data class Window(val crop: FrameRegion, val region: FrameRegion, val revision: Long)
     private data class Sample(val timestamp: Long, val reading: FlickerReading)
     private data class Measurement(val actual: FlickerExposure, val reading: FlickerReading)
     private class Step(
@@ -72,21 +74,25 @@ internal class CurtainAntiFlicker(
 
     @Volatile private var step: Step? = null
     private var timeout: ScheduledFuture<*>? = null
-    private var window: FrameRegion? = null
-    private var held = false
+    private var window: Window? = null
+    private var held: FlickerReading? = null
+    private var lastCheckNs = 0L
+    private var changedReadings = 0
     private val pending = ArrayDeque<Sample>()
     val scanning: Boolean get() = step != null
+    var exposureRevision = 0L
+        private set
 
     fun toggle() {
         if (!cameraActive() || scanning) return
-        if (held) {
+        if (held != null) {
             restoreAutomatic(AntiFlickerState.READY)
             return
         }
         window = null
         postStatus(AntiFlickerStatus(AntiFlickerState.SCANNING))
         measure(null) { baseline ->
-            if (baseline == null || baseline.reading.bands < .023) {
+            if (baseline == null || !baseline.reading.hasBands) {
                 restoreAutomatic(AntiFlickerState.NO_IMPROVEMENT)
             } else {
                 val candidates = ArrayDeque(FlickerMeter.candidates(baseline.actual, exposureRange, isoRange))
@@ -95,18 +101,37 @@ internal class CurtainAntiFlicker(
         }
     }
 
-    fun inspect(image: ImageProxy, crop: Rect, region: CurtainRegion?) {
-        val measuring = step ?: return
-        val readingRegion = window ?: (region ?: CurtainRegion.Default)
-            .inscribedLumaRegion(FrameRegion(crop.left, crop.top, crop.right, crop.bottom))
-            ?.also { window = it } ?: return
-        val plane = image.planes[0]
-        FlickerMeter.read(plane.buffer, plane.rowStride, plane.pixelStride, readingRegion)?.let {
-            pending.addLast(Sample(image.imageInfo.timestamp, it))
+    fun inspect(image: ImageProxy, crop: Rect, selection: CurtainFrameSelection) {
+        val measuring = step
+        val locked = held
+        if (measuring == null && locked == null) return
+        val bounds = FrameRegion(crop.left, crop.top, crop.right, crop.bottom)
+        val currentWindow = window ?: (selection.sensorRegion ?: CurtainRegion.Default)
+            .inscribedLumaRegion(bounds)
+            ?.let { Window(bounds, it, selection.revision).also { selected -> window = selected } } ?: return
+        if (currentWindow.crop != bounds || currentWindow.revision != selection.revision) {
+            restoreAutomatic(AntiFlickerState.READY)
+            return
+        }
+        val timestamp = image.imageInfo.timestamp
+        if (measuring == null && timestamp - lastCheckNs < 300_000_000L) return
+        val planes = image.planes
+        if (planes.size < 3) return
+        val (y, u, v) = planes.map { FlickerPlane(it.buffer, it.rowStride, it.pixelStride) }
+        val reading = FlickerMeter.read(y, u, v, currentWindow.region)
+        if (measuring == null) {
+            lastCheckNs = timestamp
+            val previous = locked ?: return
+            changedReadings = if (reading?.consistentWith(previous) == true) 0 else changedReadings + 1
+            if (changedReadings >= 3) restoreAutomatic(AntiFlickerState.READY)
+            return
+        }
+        if (reading != null) {
+            pending.addLast(Sample(timestamp, reading))
             if (pending.size > 6) pending.removeFirst()
         }
         val samples = pending.iterator()
-        while (samples.hasNext() && step === measuring) {
+        while (step === measuring && samples.hasNext()) {
             val sample = samples.next()
             val frame = results.take(sample.timestamp) ?: continue
             samples.remove()
@@ -120,39 +145,51 @@ internal class CurtainAntiFlicker(
             }
             measuring.measurements.add(Measurement(frame.exposure, sample.reading))
             if (measuring.measurements.size == 3) {
-                val values = measuring.measurements
-                val reading = FlickerReading(
-                    values.map { it.reading.bands }.sorted()[1],
-                    values.map { it.reading.brightness }.sorted()[1],
-                    values.map { it.reading.highlights }.sorted()[1],
-                )
-                finish(measuring, Measurement(values.last().actual, reading))
+                val middle = measuring.measurements.sortedBy { it.reading.score }[1]
+                finish(measuring, middle)
             }
         }
     }
 
-    private fun tryNext(baseline: Measurement, candidates: ArrayDeque<FlickerExposure>, best: Measurement?) {
+    private fun tryNext(
+        baseline: Measurement,
+        candidates: ArrayDeque<FlickerExposure>,
+        best: Measurement?,
+        refining: Boolean = false,
+    ) {
         val candidate = candidates.pollFirst()
         if (candidate != null) {
             measure(candidate) { measured ->
                 val winner = if (measured != null && measured.reading.improves(baseline.reading) &&
-                    (best == null || measured.reading.bands < best.reading.bands)) measured else best
-                tryNext(baseline, candidates, winner)
+                    (best == null || measured.reading.score < best.reading.score)) measured else best
+                if (winner != null && winner.reading.score <= .012) candidates.clear()
+                tryNext(baseline, candidates, winner, refining)
             }
-        } else if (best != null) {
-            // Check the original automatic exposure again to reject changes in the scene during the sweep.
+        } else if (best == null) {
+            restoreAutomatic(AntiFlickerState.NO_IMPROVEMENT)
+        } else if (!refining && best.reading.hasBands) {
+            val nearby = FlickerMeter.candidates(baseline.actual, exposureRange, isoRange, around = best.actual)
+            tryNext(baseline, ArrayDeque(nearby), best, refining = true)
+        } else {
+            // Confirm the baseline still describes the same scene before applying manual exposure.
             measure(null) { repeated ->
                 if (repeated != null && repeated.reading.consistentWith(baseline.reading)) {
                     verify(best.actual, repeated.reading)
                 } else restoreAutomatic(AntiFlickerState.NO_IMPROVEMENT)
             }
-        } else restoreAutomatic(AntiFlickerState.NO_IMPROVEMENT)
+        }
     }
 
     private fun verify(exposure: FlickerExposure, baseline: FlickerReading) {
         measure(exposure) { verified ->
             if (verified != null && verified.reading.improves(baseline)) {
-                held = true
+                held = verified.reading
+                exposureRevision++
+                changedReadings = 0
+                lastCheckNs = 0L
+                Log.i("CurtainAntiFlicker", "verified exposureNs=${verified.actual.timeNs} " +
+                    "colorBands=${baseline.colorBands}->${verified.reading.colorBands} " +
+                    "lumaBands=${baseline.bands}->${verified.reading.bands}")
                 postStatus(AntiFlickerStatus(AntiFlickerState.LOCKED, verified.actual.timeNs))
             } else restoreAutomatic(AntiFlickerState.NO_IMPROVEMENT)
         }
@@ -185,7 +222,12 @@ internal class CurtainAntiFlicker(
     }
 
     private fun restoreAutomatic(state: AntiFlickerState) {
-        held = false
+        held = null
+        window = null
+        step = null
+        pending.clear()
+        timeout?.cancel(false)
+        exposureRevision++
         main.execute {
             if (cameraActive()) {
                 clearCaptureOptions()

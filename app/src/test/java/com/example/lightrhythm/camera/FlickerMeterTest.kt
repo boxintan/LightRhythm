@@ -48,6 +48,55 @@ class FlickerMeterTest {
         assertFalse(requested.matches(requested.copy(frameNs = 50_000_000)))
     }
 
+    @Test fun projectorColorCycleCanImproveWithNoChangeInLuminance() {
+        val baseline = projector(5_000_000)
+        val matched = projector(20_000_000)
+        assertTrue(baseline.hasBands)
+        assertTrue(baseline.colorBands > .06)
+        assertEquals(baseline.bands, matched.bands, 0.0)
+        assertTrue(matched.colorBands < .005)
+        assertTrue(matched.improves(baseline))
+        assertFalse(baseline.improves(baseline))
+        assertFalse(matched.consistentWith(baseline))
+    }
+
+    @Test fun rejectsAColorImprovementThatIntroducesGreyBands() {
+        val source = projector(5_000_000)
+        val candidate = FlickerReading(.05, source.brightness, source.highlights, colorBands = .001)
+        val reference = FlickerReading(source.bands, source.brightness, source.highlights, source.colorBands)
+        assertFalse(candidate.improves(reference))
+    }
+
+    @Test fun rejectsAChangedSceneEvenIfTheColorBandsDisappear() {
+        val baseline = projector(5_000_000)
+        val nextSlide = sample(
+            value = { x, y -> if (x % 20 < 8 && y % 32 < 20) 88 else 155 },
+        )
+        assertFalse(nextSlide.improves(baseline))
+    }
+
+    @Test fun aShorterOrLongerExposureIsOnlyTriedWhenCameraAndBrightnessAllowIt() {
+        val start = FlickerExposure(10_000_000, 320, 33_333_333)
+        val range = 4_000_000L..40_000_000L
+        val initial = FlickerMeter.candidates(start, range, 100..800)
+        assertTrue(initial.any { it.timeNs == 20_000_000L && it.iso == 160 })
+        assertTrue(initial.all { it.timeNs <= start.frameNs })
+        val best = FlickerExposure(12_500_000, 256, start.frameNs)
+        val refined = FlickerMeter.candidates(start, range, 100..800, around = best)
+        assertEquals(listOf(11_750_000L, 13_250_000L), refined.map { it.timeNs })
+        assertTrue(refined.none { best.matches(it) })
+    }
+
+    private fun projector(timeNs: Long): FlickerReading {
+        val cycles = 150.0 * timeNs / 1_000_000_000
+        val amplitude = 45 * sin(PI * cycles) / (PI * cycles)
+        return sample(
+            value = { x, y -> if (x % 26 < 3 && y % 35 in 3..14) 82 else 155 },
+            cb = { _, y -> (128 + amplitude * sin(2 * PI * y / 56)).roundToInt() },
+            cr = { _, y -> (128 + amplitude * sin(2 * PI * y / 56 + 2 * PI / 3)).roundToInt() },
+        )
+    }
+
     private fun sampleExposure(timeNs: Long): FlickerReading {
         val cyclesPerExposure = 120.0 * timeNs / 1_000_000_000.0
         val amplitude = sin(PI * cyclesPerExposure) / (PI * cyclesPerExposure) * 39
@@ -57,16 +106,30 @@ class FlickerMeterTest {
         }
     }
 
-    private fun sample(value: (Int, Int) -> Int): FlickerReading {
-        val width = 200
-        val height = 192
-        val stride = width + 18
-        val offset = 7
+    private fun sample(
+        cb: (Int, Int) -> Int = { _, _ -> 128 },
+        cr: (Int, Int) -> Int = { _, _ -> 128 },
+        value: (Int, Int) -> Int,
+    ): FlickerReading {
+        val width = 224
+        val height = 212
+        return requireNotNull(FlickerMeter.read(
+            plane(width, height, 1, 7, value),
+            plane(width / 2, height / 2, 2, 5) { x, y -> cb(x * 2, y * 2) },
+            plane(width / 2, height / 2, 2, 9) { x, y -> cr(x * 2, y * 2) },
+            FrameRegion(8, 6, 208, 198),
+        ))
+    }
+
+    private fun plane(
+        width: Int, height: Int, pixelStride: Int, offset: Int, value: (Int, Int) -> Int,
+    ): FlickerPlane {
+        val stride = width * pixelStride + 18
         val pixels = ByteBuffer.allocate(offset + stride * height)
         for (y in 0 until height) for (x in 0 until width) {
-            pixels.put(offset + y * stride + x, value(x, y).toByte())
+            pixels.put(offset + y * stride + x * pixelStride, value(x, y).toByte())
         }
         pixels.position(offset)
-        return requireNotNull(FlickerMeter.read(pixels, stride, 1, FrameRegion(0, 0, width, height)))
+        return FlickerPlane(pixels, stride, pixelStride)
     }
 }

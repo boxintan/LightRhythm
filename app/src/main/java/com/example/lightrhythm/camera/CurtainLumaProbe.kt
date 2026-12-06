@@ -34,6 +34,12 @@ internal class CurtainLumaProbe {
     private var pixels = IntArray(0)
     private var luminance = ByteBuffer.allocate(0)
 
+    fun reset() {
+        detector.reset()
+        moireMonitor.reset()
+        rollingMonitor.reset()
+    }
+
     /** Uses the same cropped, unrotated Bitmap as the repair/render path. No matrix guessing. */
     fun analyze(bitmap: Bitmap, timestampNs: Long, streamId: Long,
         sensorRegion: CurtainRegion, neutralSource: Boolean): RealtimeDetectionResult? {

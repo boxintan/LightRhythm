@@ -60,6 +60,7 @@ internal class CurtainCameraSession(
     private val epoch = AtomicLong()
     private val frameIds = AtomicLong()
     private val lumaProbe = CurtainLumaProbe()
+    private var trackedExposureRevision = 0L
     private val regionTracker = CurtainRegionTracker()
     private var trackedRevision = -1L
     private var trackedGeometry: FrameGeometry? = null
@@ -141,7 +142,12 @@ internal class CurtainCameraSession(
             val settings = regionRequest()
             val selection = selectRegion(settings, bitmap, geometry)
             val probingExposure = meter?.scanning == true
-            if (probingExposure && !settings.editing) meter?.inspect(image, crop, selection.sensorRegion)
+            meter?.inspect(image, crop, selection)
+            val exposureRevision = meter?.exposureRevision ?: 0L
+            if (trackedExposureRevision != exposureRevision) {
+                lumaProbe.reset()
+                trackedExposureRevision = exposureRevision
+            }
             val evidence = if (probingExposure) null else lumaProbe.inspect(
                 bitmap, timestamp, request, selection.streamId, selection.sensorRegion, settings.neutralSource,
             )

@@ -382,7 +382,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 }
                 Text(when (antiFlicker.state) {
                     AntiFlickerState.UNAVAILABLE -> "当前相机不支持手动设置快门"
-                    AntiFlickerState.READY -> "对准有明暗横纹的屏幕，保持构图再试快门"
+                    AntiFlickerState.READY -> "对准有彩带或明暗横纹的屏幕，保持构图再试快门"
                     AntiFlickerState.SCANNING -> "保持手机和屏幕画面稳定"
                     AntiFlickerState.LOCKED -> String.format(Locale.ROOT, "快门已锁定在 %.2f 毫秒",
                         (antiFlicker.exposureNs ?: 0L) / 1_000_000.0)
