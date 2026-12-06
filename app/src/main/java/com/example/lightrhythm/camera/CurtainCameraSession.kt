@@ -3,9 +3,12 @@ package com.example.lightrhythm.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.hardware.camera2.CameraCharacteristics
 import android.os.SystemClock
 import android.util.Rational
 import android.util.Size
+import androidx.camera.camera2.interop.applyCamera2InteropAsync
+import androidx.camera.camera2.interop.cameraCharacteristics
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -36,6 +39,7 @@ internal data class CameraFrame(
     val selection: CurtainFrameSelection? = null,
     val moireEvidence: RealtimeMoireResult? = null,
     val rollingEvidence: RollingLumaEvidence? = null,
+    val probingExposure: Boolean = false,
 )
 
 internal data class CurtainFrameRequest(val revision: Long, val manualRegion: CurtainRegion?, val editing: Boolean = false,
@@ -49,9 +53,10 @@ internal class CurtainCameraSession(
     private val onFrame: (CameraFrame) -> Unit,
     private val onReady: (Boolean) -> Unit,
     private val onError: (String) -> Unit,
+    private val onAntiFlicker: (AntiFlickerStatus) -> Unit,
 ) {
     private val main = ContextCompat.getMainExecutor(context)
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newSingleThreadScheduledExecutor()
     private val epoch = AtomicLong()
     private val frameIds = AtomicLong()
     private val lumaProbe = CurtainLumaProbe()
@@ -60,6 +65,7 @@ internal class CurtainCameraSession(
     private var trackedGeometry: FrameGeometry? = null
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
+    private var antiFlicker: CurtainAntiFlicker? = null
     var capture: ImageCapture? = null
         private set
 
@@ -89,11 +95,28 @@ internal class CurtainCameraSession(
                 val ratio = if (portrait) Rational(3, 4) else Rational(4, 3)
                 val group = UseCaseGroup.Builder().setViewPort(ViewPort.Builder(ratio, rotation).build())
                     .addUseCase(analyzer).addUseCase(photo).build()
-                cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                val camera = cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, group)
                 provider = cameraProvider
                 analysis = analyzer
                 capture = photo
-                analyzer.setAnalyzer(worker) { image -> readFrame(image, request) }
+                val info = camera.cameraInfo.cameraCharacteristics
+                val capabilities = info.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                val times = info.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                val sensitivities = info.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                val meter = if (capabilities?.contains(
+                        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR,
+                    ) == true && times != null && sensitivities != null) {
+                    val captureResults = FlickerCaptureResults()
+                    camera.cameraControl.applyCamera2InteropAsync { repeatingCaptureCallback = captureResults }
+                    CurtainAntiFlicker(
+                        camera.cameraControl, times.lower..times.upper,
+                        sensitivities.lower..sensitivities.upper, captureResults, worker, main,
+                        cameraActive = { request == epoch.get() }, report = onAntiFlicker,
+                    )
+                } else null
+                antiFlicker = meter
+                onAntiFlicker(AntiFlickerStatus(if (meter != null) AntiFlickerState.READY else AntiFlickerState.UNAVAILABLE))
+                analyzer.setAnalyzer(worker) { image -> readFrame(image, request, meter) }
                 onReady(true)
             } catch (_: Exception) {
                 onError("相机启动失败，请检查权限或重新打开相机。")
@@ -101,7 +124,12 @@ internal class CurtainCameraSession(
         }, main)
     }
 
-    private fun readFrame(image: ImageProxy, request: Long) {
+    fun toggleAntiFlicker() {
+        val meter = antiFlicker ?: return
+        worker.execute { meter.toggle() }
+    }
+
+    private fun readFrame(image: ImageProxy, request: Long, meter: CurtainAntiFlicker?) {
         val received = SystemClock.elapsedRealtimeNanos()
         val frame = try {
             if (request != epoch.get()) return
@@ -112,10 +140,13 @@ internal class CurtainCameraSession(
             val geometry = FrameGeometry(bitmap.width, bitmap.height, rotation)
             val settings = regionRequest()
             val selection = selectRegion(settings, bitmap, geometry)
-            val evidence = lumaProbe.inspect(bitmap, timestamp, request, selection.streamId,
-                selection.sensorRegion, settings.neutralSource)
+            val probingExposure = meter?.scanning == true
+            if (probingExposure && !settings.editing) meter?.inspect(image, crop, selection.sensorRegion)
+            val evidence = if (probingExposure) null else lumaProbe.inspect(
+                bitmap, timestamp, request, selection.streamId, selection.sensorRegion, settings.neutralSource,
+            )
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry,
-                evidence.banding, selection, evidence.moire, evidence.rollingLuma)
+                evidence?.banding, selection, evidence?.moire, evidence?.rollingLuma, probingExposure)
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")
@@ -147,6 +178,9 @@ internal class CurtainCameraSession(
 
     fun stop() {
         epoch.incrementAndGet()
+        antiFlicker?.clearCaptureOptions(detach = true)
+        antiFlicker = null
+        onAntiFlicker(AntiFlickerStatus(AntiFlickerState.UNAVAILABLE))
         val analyzer = analysis
         val photo = capture
         analyzer?.clearAnalyzer()

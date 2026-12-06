@@ -45,6 +45,7 @@ import com.example.lightrhythm.ui.theme.LightRhythmTheme
 import com.example.lightrhythm.ui.theme.RhythmPalette as Palette
 import com.example.lightrhythm.ui.theme.enableRhythmEdgeToEdge
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
@@ -66,6 +67,7 @@ class CurtainCameraActivity : ComponentActivity() {
     private var colorMessage by mutableStateOf<String?>(null)
     private var moireMessage by mutableStateOf<String?>(null)
     private var neutralSource by mutableStateOf(false)
+    private var antiFlicker by mutableStateOf(AntiFlickerStatus(AntiFlickerState.UNAVAILABLE))
     private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
     private var analyzedStream = -1L // Camera worker only
     private var lastPostedStatus: String? = null
@@ -95,7 +97,9 @@ class CurtainCameraActivity : ComponentActivity() {
         }
         neutralSource = savedInstanceState?.getBoolean("neutralSource") == true
         refreshFrameRegion()
-        session = CurtainCameraSession(this, this, frameSettings::get, ::onFrame, { ready = it }, { error = it })
+        session = CurtainCameraSession(
+            this, this, frameSettings::get, ::onFrame, { ready = it }, { error = it }, { antiFlicker = it },
+        )
         setContent {
             LightRhythmTheme {
                 Scaffold { insets ->
@@ -185,7 +189,7 @@ class CurtainCameraActivity : ComponentActivity() {
         val moireEvidence = frame.moireEvidence?.takeIf {
             it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos
         }
-        val restored = if (settings.editing ||
+        val restored = if (settings.editing || frame.probingExposure ||
             SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS) null else try {
             restoreBitmap(frame.bitmap, region = sensorRegion, allowLuma = hasLumaEvidence,
                 moireEvidence = moireEvidence?.isSuspected == true, realtime = true)
@@ -203,6 +207,7 @@ class CurtainCameraActivity : ComponentActivity() {
         preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default,
             correction = null, restored = fixed?.let { RestoredPreview(frame.id, it.bitmap) }))
         val message = when {
+            frame.probingExposure -> "正在比较不同快门下的横纹"
             settings.editing -> "正在调整修复范围"
             fixed != null -> "本帧已校正${fixed.label}"
             overdue -> "当前帧校正超时，显示原画面"
@@ -250,7 +255,7 @@ class CurtainCameraActivity : ComponentActivity() {
         val camera = session.capture ?: return
         val current = geometry ?: return
         val settings = frameSettings.get()
-        if (settings.editing || !captureModel.beginCapture()) return
+        if (settings.editing || antiFlicker.state == AntiFlickerState.SCANNING || !captureModel.beginCapture()) return
         val folder = File(filesDir, "camera-originals")
         if (!folder.isDirectory && !folder.mkdirs()) {
             captureModel.captureFailed()
@@ -319,7 +324,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 CurtainOverlay(
                     size, selected, draggable = manualRegion != null,
                     onAdjustmentStart = {
-                        if (captureModel.takingPhoto) false
+                        if (captureModel.takingPhoto || antiFlicker.state == AntiFlickerState.SCANNING) false
                         else {
                             refreshFrameRegion(editing = true)
                             true
@@ -348,12 +353,14 @@ class CurtainCameraActivity : ComponentActivity() {
                 OutlinedButton(onClick = ::openCamera) { Text("重新打开相机") }
             }
             if (geometry != null) {
+                val scanning = antiFlicker.state == AntiFlickerState.SCANNING
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = ::takePhoto, enabled = ready && !editingRegion && !captureModel.takingPhoto) {
+                    Button(onClick = ::takePhoto,
+                        enabled = ready && !editingRegion && !captureModel.takingPhoto && !scanning) {
                         Text(if (captureModel.takingPhoto) "正在处理…" else "拍照")
                     }
                     OutlinedButton(
-                        enabled = !captureModel.takingPhoto && !editingRegion,
+                        enabled = !captureModel.takingPhoto && !editingRegion && !scanning,
                         onClick = {
                             manualRegion = if (manualRegion == null) automaticRegion ?: CurtainRegion.Default else null
                             refreshFrameRegion()
@@ -361,7 +368,26 @@ class CurtainCameraActivity : ComponentActivity() {
                     ) {
                         Text(if (manualRegion == null) "手动调框" else "恢复自动定位")
                     }
+                    OutlinedButton(
+                        enabled = ready && !editingRegion && !captureModel.takingPhoto && !scanning &&
+                            antiFlicker.state != AntiFlickerState.UNAVAILABLE,
+                        onClick = session::toggleAntiFlicker,
+                    ) {
+                        Text(when (antiFlicker.state) {
+                            AntiFlickerState.SCANNING -> "正在试快门…"
+                            AntiFlickerState.LOCKED -> "恢复自动曝光"
+                            else -> "自动防频闪"
+                        })
+                    }
                 }
+                Text(when (antiFlicker.state) {
+                    AntiFlickerState.UNAVAILABLE -> "当前相机不支持手动设置快门"
+                    AntiFlickerState.READY -> "对准有明暗横纹的屏幕，保持构图再试快门"
+                    AntiFlickerState.SCANNING -> "保持手机和屏幕画面稳定"
+                    AntiFlickerState.LOCKED -> String.format(Locale.ROOT, "快门已锁定在 %.2f 毫秒",
+                        (antiFlicker.exposureNs ?: 0L) / 1_000_000.0)
+                    AntiFlickerState.NO_IMPROVEMENT -> "未测到更好的快门，使用相机自动曝光"
+                }, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                 Surface(
                     Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
@@ -374,7 +400,7 @@ class CurtainCameraActivity : ComponentActivity() {
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Text("修复预览", style = MaterialTheme.typography.titleMedium)
-                                Text(if (showCorrected) "显示修复效果" else "显示原画面",
+                                Text(if (showCorrected) "显示画面校正效果" else "显示当前快门拍到的画面",
                                     color = Palette.Muted, style = MaterialTheme.typography.bodySmall)
                             }
                             Switch(
