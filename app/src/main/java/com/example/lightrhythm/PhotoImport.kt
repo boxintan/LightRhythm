@@ -1,6 +1,9 @@
 package com.example.lightrhythm
 
+import android.Manifest
+import android.content.ContentResolver
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -11,10 +14,12 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -22,13 +27,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import com.example.lightrhythm.ui.theme.RhythmPalette as Palette
 
 @Composable
-internal fun PhotoImportRoute(model: PhotoViewModel, modifier: Modifier = Modifier) {
+internal fun PhotoImportRoute(
+    model: PhotoViewModel,
+    modifier: Modifier = Modifier,
+    headerAction: @Composable () -> Unit = {},
+) {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(RequestPermission()) { granted ->
         if (granted) model.save() else model.permissionDenied()
@@ -58,11 +65,15 @@ internal fun PhotoImportRoute(model: PhotoViewModel, modifier: Modifier = Modifi
                 permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             } else model.save()
         },
-        onProcessPhoto = model::process
+        onProcessPhoto = model::process,
+        onDemo = {
+            model.select(Uri.Builder().scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+                .authority(context.packageName).appendPath(R.drawable.rhythm_demo_banding.toString()).build())
+        },
+        headerAction = headerAction,
     )
 }
 
-// Stateless UI: member D can replace the layout without changing photo loading.
 @Composable
 internal fun PhotoImportScreen(
     bitmap: Bitmap?, loading: Boolean, error: String?,
@@ -77,23 +88,32 @@ internal fun PhotoImportScreen(
     detectionError: String? = null,
     onDetectPhoto: () -> Unit = {},
     showOriginal: Boolean = false,
-    onShowOriginalChange: (Boolean) -> Unit = {}
+    onShowOriginalChange: (Boolean) -> Unit = {},
+    onDemo: (() -> Unit)? = null,
+    headerAction: @Composable () -> Unit = {},
 ) {
+    if (bitmap == null) {
+        RhythmHome(loading, error, onSelectPhoto, onDemo, modifier, headerAction)
+        return
+    }
     val busy = loading || detecting || processing || saving
     val controls: @Composable (Modifier) -> Unit = { area ->
-        Column(area.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("光律 LightRhythm", style = MaterialTheme.typography.headlineSmall)
-            Button(onClick = onSelectPhoto, enabled = !busy) { Text("选择照片") }
-            Button(onClick = onDetectPhoto, enabled = bitmap != null && !busy) {
+        Column(
+            area.verticalScroll(rememberScrollState()).padding(bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("照片修复", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onSelectPhoto, enabled = !busy) { Text("选择照片") }
+            OutlinedButton(onClick = onDetectPhoto, enabled = !busy) {
                 Text(if (detection == null) "检测横纹" else "重新检测")
             }
             if (detecting) {
-                CircularProgressIndicator()
+                LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("正在检测横纹…")
             }
             detectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             detection?.let { DetectionResultCard(it) }
-            Button(onClick = onProcessPhoto, enabled = bitmap != null && !busy) {
+            Button(onClick = onProcessPhoto, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("生成修复预览")
             }
             if (repairedPreview != null) {
@@ -106,7 +126,7 @@ internal fun PhotoImportScreen(
                 }
                 Text(if (showOriginal) "当前显示：原图预览" else "当前显示：修复预览")
             }
-            Button(onClick = onSavePhoto, enabled = bitmap != null && !busy) {
+            OutlinedButton(onClick = onSavePhoto, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text(when {
                     saving -> "正在保存…"
                     repairedPreview != null -> "保存修复副本"
@@ -118,36 +138,38 @@ internal fun PhotoImportScreen(
             decodeMs?.let { Text("照片读取耗时：$it ms（不含修复）") }
             processingMessage?.let { Text(it) }
             if (processing) {
-                CircularProgressIndicator()
+                LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("正在处理…")
             }
-            if (loading) {
-                CircularProgressIndicator()
-                Text("正在读取照片…")
-            }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (bitmap == null && !loading && error == null) Text("请选择一张照片开始。")
         }
     }
     val showingRepair = repairedPreview != null && !showOriginal
-    val photo = if (showingRepair) repairedPreview else bitmap
+    val photo = if (showOriginal) bitmap else repairedPreview ?: bitmap
     val preview: @Composable (Modifier) -> Unit = { area ->
-        if (photo != null) Image(
-            photo.asImageBitmap(), if (showingRepair) "修复预览" else "所选照片预览",
-            area, contentScale = ContentScale.Fit
-        )
+        Surface(area, shape = RoundedCornerShape(22.dp), color = Palette.Panel) {
+            Image(
+                photo.asImageBitmap(), if (showingRepair) "修复预览" else "所选照片预览",
+                Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit,
+            )
+        }
     }
-    BoxWithConstraints(modifier.fillMaxSize().padding(16.dp)) {
-        if (maxWidth > maxHeight && photo != null) {
-            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                controls(Modifier.weight(1f).fillMaxHeight())
-                preview(Modifier.weight(1.3f).fillMaxHeight())
-            }
-        } else {
-            val controlHeight = if (photo == null) maxHeight else maxHeight * 0.62f
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                controls(Modifier.fillMaxWidth().heightIn(max = controlHeight))
-                preview(Modifier.fillMaxWidth().weight(1f))
+    Column(
+        modifier.fillMaxSize().rhythmBackground().padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RhythmHeader(headerAction)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            if (maxWidth >= 540.dp && maxWidth > maxHeight) {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    controls(Modifier.weight(1f).fillMaxHeight())
+                    preview(Modifier.weight(1.3f).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    preview(Modifier.fillMaxWidth().weight(0.42f))
+                    controls(Modifier.fillMaxWidth().weight(0.58f))
+                }
             }
         }
     }
@@ -174,6 +196,8 @@ internal fun decodePhotoPreview(context: Context, uri: Uri): Bitmap {
     options.inSampleSize = sample
     val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         ?: error("Cannot decode image")
+    // Bundled drawables have a fixed orientation and do not need EXIF parsing on Android 8.x.
+    if (uri.scheme == ContentResolver.SCHEME_ANDROID_RESOURCE && uri.authority == context.packageName) return decoded
     val orientation = resolver.openInputStream(uri)?.use {
         ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
     } ?: ExifInterface.ORIENTATION_NORMAL

@@ -76,7 +76,7 @@ class PhotoDetectionIntegrationTest {
         compose.setContent { MaterialTheme { PhotoImportWithSample(Uri.fromFile(missing)) } }
         awaitText("无法读取照片")
         compose.onNodeWithText("选择照片").assertIsEnabled()
-        compose.onNodeWithText("检测横纹", substring = false).assertIsNotEnabled()
+        compose.onNodeWithText("检测横纹", substring = false).assertDoesNotExist()
         compose.onNodeWithText("疑似颜色横带").assertDoesNotExist()
     }
 
