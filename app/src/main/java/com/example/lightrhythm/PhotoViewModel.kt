@@ -11,6 +11,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.lightrhythm.remote.selectPhotoProcessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -21,6 +24,7 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
     // configures it; otherwise this resolves to BandingPhotoProcessor. See remote/.
     private val pipeline = PhotoProcessingPipeline(selectPhotoProcessor())
     private val detectionPipeline = PhotoDetectionPipeline()
+    private var photoWork: Job? = null
     var bitmap by mutableStateOf<Bitmap?>(null)
         private set
     var loading by mutableStateOf<Boolean>(false)
@@ -66,7 +70,7 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         detectionError = null
         decodeMs = null
         val started = SystemClock.elapsedRealtime()
-        viewModelScope.launch {
+        photoWork = viewModelScope.launch {
             val decoded = try {
                 withContext(Dispatchers.IO) { decodePhotoPreview(context, uri) }
             } catch (cancelled: CancellationException) {
@@ -75,7 +79,7 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
                 error = "无法读取照片，请重新选择手机上的本地照片。"
                 return@launch
             } finally {
-                loading = false
+                if (currentCoroutineContext().isActive) loading = false
             }
             bitmap = decoded
             decodeMs = SystemClock.elapsedRealtime() - started
@@ -83,11 +87,27 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         }
     }
 
+    fun returnHome() {
+        photoWork?.cancel()
+        photoWork = null
+        saved.remove<String>("selectedUri")
+        bitmap = null
+        error = null
+        loading = false
+        detecting = false
+        detection = null
+        detectionError = null
+        decodeMs = null
+        processing = false
+        saving = false
+        clearRepair()
+    }
+
     fun detectAgain() {
         val source = bitmap ?: return
         if (busy) return
         clearRepair()
-        viewModelScope.launch { analyze(source) }
+        photoWork = viewModelScope.launch { analyze(source) }
     }
 
     private suspend fun analyze(source: Bitmap) {
@@ -101,7 +121,7 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         } catch (_: Exception) {
             detectionError = "无法检测这张照片，请重试或选择不透明的 JPG、PNG 照片。"
         } finally {
-            detecting = false
+            if (currentCoroutineContext().isActive) detecting = false
         }
     }
 
@@ -110,7 +130,7 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         if (preview != null && !busy) {
             saving = true
             saveMessage = null
-            viewModelScope.launch {
+            photoWork = viewModelScope.launch {
                 try {
                     savePhotoPreview(context, preview)
                     saveMessage = "预览副本已保存到相册 Pictures/LightRhythm（${preview.width} × ${preview.height}）"
@@ -119,7 +139,7 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
                 } catch (_: Exception) {
                     saveMessage = "保存失败，请检查可用空间和存储权限后重试。"
                 } finally {
-                    saving = false
+                    if (currentCoroutineContext().isActive) saving = false
                 }
             }
         }
@@ -130,7 +150,7 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
         if (!busy) {
             processing = true
             clearRepair()
-            viewModelScope.launch {
+            photoWork = viewModelScope.launch {
                 try {
                     val timed = pipeline.run(source, strength = 1f)
                     when (val result = timed.result) {
@@ -147,7 +167,7 @@ internal class PhotoViewModel(application: Application, private val saved: Saved
                 } catch (_: Exception) {
                     processingMessage = "处理失败，请重试。原始照片未被修改。"
                 } finally {
-                    processing = false
+                    if (currentCoroutineContext().isActive) processing = false
                 }
             }
         }

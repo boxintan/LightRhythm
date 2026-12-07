@@ -10,6 +10,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,13 +53,19 @@ internal fun Modifier.rhythmBackground() = background(
 )
 
 @Composable
-internal fun RhythmHeader(action: @Composable () -> Unit) {
+internal fun RhythmHeader(onBack: (() -> Unit)? = null, action: @Composable () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(painterResource(R.drawable.lightrhythm_brand), null, Modifier.size(44.dp))
+        if (onBack != null) {
+            IconButton(onClick = onBack) {
+                Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "返回首页")
+            }
+        } else {
+            Image(painterResource(R.drawable.lightrhythm_brand), null, Modifier.size(44.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text("光律", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("LightRhythm", style = MaterialTheme.typography.labelMedium, color = Palette.Muted)
@@ -84,7 +92,7 @@ internal fun RhythmHome(
                 .heightIn(min = pageHeight)
                 .padding(horizontal = 24.dp, vertical = 20.dp),
         ) {
-            RhythmHeader(headerAction)
+            RhythmHeader(action = headerAction)
             Spacer(Modifier.height(24.dp))
             Box {
                 Canvas(Modifier.matchParentSize()) {

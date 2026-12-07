@@ -11,6 +11,7 @@ import android.media.ExifInterface
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
@@ -43,6 +44,7 @@ internal fun PhotoImportRoute(
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
         uri?.let(model::select)
     }
+    BackHandler(enabled = model.bitmap != null, onBack = model::returnHome)
     PhotoImportScreen(
         bitmap = model.bitmap, loading = model.loading, error = model.error,
         processing = model.processing, processingMessage = model.processingMessage,
@@ -66,6 +68,7 @@ internal fun PhotoImportRoute(
             } else model.save()
         },
         onProcessPhoto = model::process,
+        onBack = model::returnHome,
         onDemo = {
             model.select(Uri.Builder().scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
                 .authority(context.packageName).appendPath(R.drawable.rhythm_demo_banding.toString()).build())
@@ -91,6 +94,7 @@ internal fun PhotoImportScreen(
     onShowOriginalChange: (Boolean) -> Unit = {},
     onDemo: (() -> Unit)? = null,
     headerAction: @Composable () -> Unit = {},
+    onBack: (() -> Unit)? = null,
 ) {
     if (bitmap == null) {
         RhythmHome(loading, error, onSelectPhoto, onDemo, modifier, headerAction)
@@ -158,7 +162,7 @@ internal fun PhotoImportScreen(
         modifier.fillMaxSize().rhythmBackground().padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        RhythmHeader(headerAction)
+        RhythmHeader(onBack = onBack, action = headerAction)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             if (maxWidth >= 540.dp && maxWidth > maxHeight) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
