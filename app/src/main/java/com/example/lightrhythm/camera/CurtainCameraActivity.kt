@@ -255,9 +255,15 @@ class CurtainCameraActivity : ComponentActivity() {
         val camera = session.capture ?: return
         val current = geometry ?: return
         val settings = frameSettings.get()
-        if (settings.editing || antiFlicker.state == AntiFlickerState.SCANNING || !captureModel.beginCapture()) return
+        if (settings.editing || antiFlicker.state == AntiFlickerState.SCANNING) return
+        val releaseExposure = session.reserveCapture() ?: return
+        if (!captureModel.beginCapture()) {
+            releaseExposure()
+            return
+        }
         val folder = File(filesDir, "camera-originals")
         if (!folder.isDirectory && !folder.mkdirs()) {
+            releaseExposure()
             captureModel.captureFailed()
             return
         }
@@ -266,16 +272,19 @@ class CurtainCameraActivity : ComponentActivity() {
             camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
                 ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        releaseExposure()
                         captureModel.process(file, settings.manualRegion, current.rotation)
                     }
 
                     override fun onError(exception: ImageCaptureException) {
+                        releaseExposure()
                         file.delete()
                         captureModel.captureFailed()
                         if (cameraActive && session.capture == null && !isDestroyed) openCamera()
                     }
                 })
         } catch (_: Exception) {
+            releaseExposure()
             file.delete()
             captureModel.captureFailed()
         }
@@ -369,24 +378,21 @@ class CurtainCameraActivity : ComponentActivity() {
                         Text(if (manualRegion == null) "手动调框" else "恢复自动定位")
                     }
                     OutlinedButton(
-                        enabled = ready && !editingRegion && !captureModel.takingPhoto && !scanning &&
+                        enabled = ready && !editingRegion && !captureModel.takingPhoto &&
                             antiFlicker.state != AntiFlickerState.UNAVAILABLE,
                         onClick = session::toggleAntiFlicker,
                     ) {
-                        Text(when (antiFlicker.state) {
-                            AntiFlickerState.SCANNING -> "正在试快门…"
-                            AntiFlickerState.LOCKED -> "恢复自动曝光"
-                            else -> "自动防频闪"
-                        })
+                        Text(if (antiFlicker.state == AntiFlickerState.PAUSED) "启用防频闪" else "暂停防频闪")
                     }
                 }
                 Text(when (antiFlicker.state) {
                     AntiFlickerState.UNAVAILABLE -> "当前相机不支持手动设置快门"
-                    AntiFlickerState.READY -> "对准有彩带或明暗横纹的屏幕，保持构图再试快门"
-                    AntiFlickerState.SCANNING -> "保持手机和屏幕画面稳定"
+                    AntiFlickerState.READY -> "检测到条纹后会自动试快门"
+                    AntiFlickerState.SCANNING -> "正在自动试快门，请保持构图"
                     AntiFlickerState.LOCKED -> String.format(Locale.ROOT, "快门已锁定在 %.2f 毫秒",
                         (antiFlicker.exposureNs ?: 0L) / 1_000_000.0)
                     AntiFlickerState.NO_IMPROVEMENT -> "未测到更好的快门，使用相机自动曝光"
+                    AntiFlickerState.PAUSED -> "防频闪已暂停，使用相机自动曝光"
                 }, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                 Surface(
                     Modifier.fillMaxWidth(),

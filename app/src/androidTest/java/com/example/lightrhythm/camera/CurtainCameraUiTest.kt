@@ -13,21 +13,18 @@ import org.junit.Test
 class CurtainCameraUiTest {
     @get:Rule val compose = createAndroidComposeRule<CurtainCameraActivity>()
 
-    @Test fun antiFlickerFinishesTheSweepOrReportsMissingManualExposure() {
-        compose.waitUntil(30_000) { hasText("自动防频闪") }
-        val button = compose.onNodeWithText("自动防频闪").performScrollTo()
+    @Test fun antiFlickerStartsEnabledAndCanBePaused() {
+        compose.waitUntil(30_000) { hasText("暂停防频闪") }
+        val button = compose.onNodeWithText("暂停防频闪").performScrollTo()
         if (hasText("当前相机不支持手动设置快门")) {
             button.assertIsNotEnabled()
             return
         }
         button.performClick()
-        compose.waitUntil(12_000) {
-            hasText("恢复自动曝光") || hasText("未测到更好的快门，使用相机自动曝光")
-        }
-        if (hasText("恢复自动曝光")) {
-            compose.onNodeWithText("恢复自动曝光").performScrollTo().performClick()
-        }
-        compose.onNodeWithText("自动防频闪").assertIsEnabled()
+        compose.waitUntil(5_000) { hasText("启用防频闪") }
+        compose.onNodeWithText("防频闪已暂停，使用相机自动曝光").assertExists()
+        compose.onNodeWithText("启用防频闪").performClick()
+        compose.waitUntil(5_000) { hasText("暂停防频闪") }
     }
 
     private fun hasText(text: String): Boolean =
@@ -41,7 +38,7 @@ class CurtainCameraUiTest {
         compose.waitUntil(30_000) {
             compose.onAllNodesWithText("原图摩尔纹 · ", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("自动防频闪").performScrollTo().assertExists()
+        compose.onNodeWithText("暂停防频闪").performScrollTo().assertExists()
         compose.onNodeWithText("手动调框").performScrollTo().performClick()
         compose.onNodeWithContentDescription("修复预览").performScrollTo().assertIsOn()
         compose.onNodeWithContentDescription("修复预览").performClick().assertIsOff()

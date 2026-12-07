@@ -15,9 +15,10 @@ import java.util.concurrent.Executor
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 internal enum class AntiFlickerState {
-    UNAVAILABLE, READY, SCANNING, LOCKED, NO_IMPROVEMENT
+    UNAVAILABLE, READY, SCANNING, LOCKED, NO_IMPROVEMENT, PAUSED
 }
 
 internal data class AntiFlickerStatus(
@@ -50,7 +51,7 @@ internal class FlickerCaptureResults : CameraCaptureSession.CaptureCallback() {
     fun take(timestamp: Long): Frame? = synchronized(frames) { frames.remove(timestamp) }
 }
 
-/** Owns one user-initiated sweep. Image sampling and decisions run on the analyzer worker. */
+/** Monitors the original preview and runs a sweep when bands recur. */
 internal class CurtainAntiFlicker(
     private val control: CameraControl,
     private val exposureRange: LongRange,
@@ -61,6 +62,8 @@ internal class CurtainAntiFlicker(
     private val cameraActive: () -> Boolean,
     private val report: (AntiFlickerStatus) -> Unit,
 ) {
+    private enum class ExposureUse { READY, SCANNING, CAPTURING }
+
     private data class Window(val crop: FrameRegion, val region: FrameRegion, val revision: Long)
     private data class Sample(val timestamp: Long, val reading: FlickerReading)
     private data class Measurement(val actual: FlickerExposure, val reading: FlickerReading)
@@ -78,18 +81,34 @@ internal class CurtainAntiFlicker(
     private var held: FlickerReading? = null
     private var lastCheckNs = 0L
     private var changedReadings = 0
+    private var enabled = true
+    private var observedStream: Long? = null
+    private val trigger = FlickerScanTrigger()
+    private val exposureUse = AtomicReference(ExposureUse.READY)
     private val pending = ArrayDeque<Sample>()
-    val scanning: Boolean get() = step != null
+    val scanning: Boolean get() = exposureUse.get() == ExposureUse.SCANNING
     var exposureRevision = 0L
         private set
 
     fun toggle() {
-        if (!cameraActive() || scanning) return
-        if (held != null) {
-            restoreAutomatic(AntiFlickerState.READY)
-            return
-        }
-        window = null
+        if (!cameraActive()) return
+        if (enabled && !reserveExposureUpdate()) return
+        enabled = !enabled
+        trigger.reset()
+        lastCheckNs = 0
+        if (enabled) postStatus(AntiFlickerStatus(AntiFlickerState.READY))
+        else restoreAutomatic(AntiFlickerState.PAUSED)
+    }
+
+    fun reserveCapture(): (() -> Unit)? {
+        if (!exposureUse.compareAndSet(ExposureUse.READY, ExposureUse.CAPTURING)) return null
+        return { exposureUse.compareAndSet(ExposureUse.CAPTURING, ExposureUse.READY) }
+    }
+
+    private fun startSweep(window: Window) {
+        if (!exposureUse.compareAndSet(ExposureUse.READY, ExposureUse.SCANNING)) return
+        this.window = window
+        trigger.markAttempted()
         postStatus(AntiFlickerStatus(AntiFlickerState.SCANNING))
         measure(null) { baseline ->
             if (baseline == null || !baseline.reading.hasBands) {
@@ -101,29 +120,42 @@ internal class CurtainAntiFlicker(
         }
     }
 
-    fun inspect(image: ImageProxy, crop: Rect, selection: CurtainFrameSelection) {
+    fun inspect(image: ImageProxy, crop: Rect, selection: CurtainFrameSelection, editing: Boolean) {
+        if (!enabled || exposureUse.get() == ExposureUse.CAPTURING) return
         val measuring = step
         val locked = held
-        if (measuring == null && locked == null) return
         val bounds = FrameRegion(crop.left, crop.top, crop.right, crop.bottom)
-        val currentWindow = window ?: (selection.sensorRegion ?: CurtainRegion.Default)
-            .inscribedLumaRegion(bounds)
-            ?.let { Window(bounds, it, selection.revision).also { selected -> window = selected } } ?: return
-        if (currentWindow.crop != bounds || currentWindow.revision != selection.revision) {
+        val activeWindow = window
+        if (activeWindow != null && (activeWindow.crop != bounds || activeWindow.revision != selection.revision)) {
+            trigger.reset()
             restoreAutomatic(AntiFlickerState.READY)
             return
         }
+        if (editing) return
         val timestamp = image.imageInfo.timestamp
-        if (measuring == null && timestamp - lastCheckNs < 300_000_000L) return
+        val checkInterval = if (locked != null) 300_000_000L else 150_000_000L
+        if (measuring == null && timestamp - lastCheckNs < checkInterval) return
+        val currentWindow = activeWindow ?: (selection.sensorRegion ?: CurtainRegion.Default)
+            .inscribedLumaRegion(bounds)?.let { Window(bounds, it, selection.revision) } ?: return
         val planes = image.planes
         if (planes.size < 3) return
         val (y, u, v) = planes.map { FlickerPlane(it.buffer, it.rowStride, it.pixelStride) }
         val reading = FlickerMeter.read(y, u, v, currentWindow.region)
         if (measuring == null) {
             lastCheckNs = timestamp
-            val previous = locked ?: return
-            changedReadings = if (reading?.consistentWith(previous) == true) 0 else changedReadings + 1
-            if (changedReadings >= 3) restoreAutomatic(AntiFlickerState.READY)
+            if (locked != null) {
+                changedReadings = if (reading?.consistentWith(locked) == true) 0 else changedReadings + 1
+                if (changedReadings >= 3) {
+                    trigger.reset()
+                    restoreAutomatic(AntiFlickerState.READY)
+                }
+            } else {
+                if (observedStream != selection.streamId) {
+                    observedStream = selection.streamId
+                    trigger.reset()
+                }
+                if (trigger.observe(reading?.hasBands == true)) startSweep(currentWindow)
+            }
             return
         }
         if (reading != null) {
@@ -190,6 +222,7 @@ internal class CurtainAntiFlicker(
                 Log.i("CurtainAntiFlicker", "verified exposureNs=${verified.actual.timeNs} " +
                     "colorBands=${baseline.colorBands}->${verified.reading.colorBands} " +
                     "lumaBands=${baseline.bands}->${verified.reading.bands}")
+                exposureUse.compareAndSet(ExposureUse.SCANNING, ExposureUse.READY)
                 postStatus(AntiFlickerStatus(AntiFlickerState.LOCKED, verified.actual.timeNs))
             } else restoreAutomatic(AntiFlickerState.NO_IMPROVEMENT)
         }
@@ -222,6 +255,7 @@ internal class CurtainAntiFlicker(
     }
 
     private fun restoreAutomatic(state: AntiFlickerState) {
+        if (!reserveExposureUpdate()) return
         held = null
         window = null
         step = null
@@ -231,10 +265,14 @@ internal class CurtainAntiFlicker(
         main.execute {
             if (cameraActive()) {
                 clearCaptureOptions()
+                exposureUse.compareAndSet(ExposureUse.SCANNING, ExposureUse.READY)
                 report(AntiFlickerStatus(state))
             }
         }
     }
+
+    private fun reserveExposureUpdate(): Boolean = exposureUse.get() == ExposureUse.SCANNING ||
+        exposureUse.compareAndSet(ExposureUse.READY, ExposureUse.SCANNING)
 
     /** When stopping the session, also detach the metadata callback from the camera control. */
     fun clearCaptureOptions(detach: Boolean = false) {

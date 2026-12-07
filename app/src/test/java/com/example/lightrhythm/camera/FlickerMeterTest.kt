@@ -9,6 +9,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FlickerMeterTest {
+    @Test fun automaticSweepRequiresRecurringBands() {
+        val trigger = FlickerScanTrigger()
+        assertFalse(trigger.observe(true))
+        assertFalse(trigger.observe(false))
+        assertFalse(trigger.observe(true))
+        assertFalse(trigger.observe(true))
+        assertTrue(trigger.observe(true))
+    }
+
+    @Test fun failedSweepWaitsForTheBandsToClearOrTheTargetToChange() {
+        val trigger = FlickerScanTrigger()
+        repeat(3) { trigger.observe(true) }
+        trigger.markAttempted()
+        repeat(5) { assertFalse(trigger.observe(false)) }
+        repeat(6) { assertFalse(trigger.observe(true)) }
+        repeat(6) { assertFalse(trigger.observe(false)) }
+        assertFalse(trigger.observe(true))
+        assertFalse(trigger.observe(true))
+        assertTrue(trigger.observe(true))
+        trigger.markAttempted()
+        trigger.reset()
+        assertFalse(trigger.observe(true))
+        assertFalse(trigger.observe(true))
+        assertTrue(trigger.observe(true))
+    }
+
     @Test fun periodMatchedExposureReducesBandsEvenWhenTheyDoNotMove() {
         val source = sampleExposure(5_000_000)
         val matched = sampleExposure(8_333_333)

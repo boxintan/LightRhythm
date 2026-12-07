@@ -62,6 +62,34 @@ internal class FlickerReading(
         value <= reference * .75 && reference - value >= .008
 }
 
+/** Confirm recurring bands and avoid sweeping repeatedly during the same banding episode. */
+internal class FlickerScanTrigger {
+    private var bandSamples = 0
+    private var quietSamples = 0
+    private var attempted = false
+
+    fun observe(hasBands: Boolean): Boolean {
+        if (hasBands) {
+            quietSamples = 0
+            bandSamples = (bandSamples + 1).coerceAtMost(3)
+        } else {
+            bandSamples = (bandSamples - 1).coerceAtLeast(0)
+            if (++quietSamples >= 6) reset()
+        }
+        return !attempted && bandSamples >= 3
+    }
+
+    fun markAttempted() {
+        attempted = true
+    }
+
+    fun reset() {
+        bandSamples = 0
+        quietSamples = 0
+        attempted = false
+    }
+}
+
 /** Scores a fixed window in sensor coordinates using the uncorrected Y, U and V planes. */
 internal object FlickerMeter {
     private const val ROWS = 96

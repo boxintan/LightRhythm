@@ -14,15 +14,15 @@
 
 ## 取景时自动防频闪
 
-对准有宽彩带或明暗横纹的幕布，点击「自动防频闪」并保持构图。光律优先使用自动定位的幕布范围，也可以在当前取景的中央区域取样。支持手动曝光的相机以当前亮度为基准，试用若干快门并补偿 ISO，测到改善后可在最佳档位附近细调。试扫期间继续显示相机的当前预览。
+打开实时修复后，光律会监测取景中的宽彩带和明暗横纹。多次检测到条纹时会自动试快门。光律优先使用自动定位的幕布范围，也可以在当前取景的中央区域取样。支持手动曝光的相机以当前亮度为基准，试用若干快门并补偿 ISO，测到改善后可在最佳档位附近细调。试扫期间继续显示相机的当前预览。
 
-每个档位仅使用实测曝光和分析帧时间戳匹配的帧。亮度和色度分开评分，亮区采样和分栏中位数可以减弱文字与局部遮挡对评分的影响。锁定前重新测量自动曝光并复查候选。若条纹改善不足、另一类条纹变重、亮度或构图变化过大，恢复自动曝光。锁定后取景本身已经使用所选快门。可以关闭「修复预览」单独观察快门的效果，再点击「恢复自动曝光」与相同构图对照。重新框选会释放已锁定的曝光。
+每个档位仅使用实测曝光和分析帧时间戳匹配的帧。亮度和色度分开评分，亮区采样和分栏中位数可以减弱文字与局部遮挡对评分的影响。锁定前重新测量自动曝光并复查候选。若条纹改善不足、另一类条纹变重、亮度或构图变化过大，恢复自动曝光。同一次连续条纹只试扫一轮，条纹持续消退或重新构图后可以再试。锁定快门后，开启的「修复预览」会继续校正剩余条纹。重新框选会释放已锁定的曝光。
 
 - [Sheinin 等，IEEE ICCP 2018](https://www.cs.toronto.edu/~kyros/pubs/18.iccp.rolling-ac.pdf) 用逐行曝光积分描述条纹。曝光覆盖完整的发光周期时，周期波动在积分中被抵消。[RIFLE 补充材料](https://openreview.net/attachment?id=LPFoqBacji&name=supplementary_material#page=3) 展示 DLP 的时序发光会造成色条纹，因此试扫同时测色度和亮度。
 - [Nikon Z8 的高频减闪](https://onlinemanual.nikonimglib.com/z8/en/psm_high_frequency_flicker_reduction_140.html) 与 [Sony α1 的可变快门](https://helpguide.sony.net/ilc/2040/v1/en/contents/TP1000426660.html) 提供在取景中观察条纹并细调快门的流程。[Raspberry Pi libcamera 的开源 AGC 实现](https://github.com/raspberrypi/libcamera/blob/main/src/ipa/rpi/controller/rpi/agc_channel.cpp) 在调整曝光时间时补偿增益。光律根据当前相机的帧率、曝光和 ISO 范围重新构造候选，使用实测评分选择档位。
 - [Flickerformer 的论文和实现](https://qulishen.top/project/Flickerformer.html) 使用多帧融合处理滚动频闪。[Flicker Suppressor 的分区校正实现](https://github.com/GianSegugio/flicker_suppressor/blob/main/DOCUMENTATION.md#101-dominant-surface-mode) 作为当前帧上亮面分区和背景估计的参考。
 
-真机对照时保持手机和页面内容不变，用「修复预览」分别查看逐帧校正。再关闭「修复预览」，用「自动防频闪」和「恢复自动曝光」分别观察曝光对彩带的影响。记录 `CurtainAntiFlicker` 的锁定快门和原始帧评分，以及 `CurtainPreview` 的帧率和 P95 绘制延迟。模拟相机可验证取景和软件校正，锁定快门后的光学效果需要实际投影与手机。
+真机对照时保持手机和页面内容一致，等待自动锁定快门，再切换「修复预览」查看逐帧校正。关闭「修复预览」后，可用「暂停防频闪」返回自动曝光，再启用防频闪，比较曝光对彩带的影响。记录 `CurtainAntiFlicker` 的锁定快门和原始帧评分，以及 `CurtainPreview` 的帧率和 P95 绘制延迟。锁定快门后的光学效果需要实际投影与手机。
 
 ## 复现
 
