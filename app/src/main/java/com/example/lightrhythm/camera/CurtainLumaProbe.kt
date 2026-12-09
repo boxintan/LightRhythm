@@ -11,6 +11,7 @@ import com.example.lightrhythm.model.LumaFrame
 import com.example.lightrhythm.model.RealtimeDetectionResult
 import com.example.lightrhythm.model.RealtimeDetectionStatus
 import com.example.lightrhythm.model.ArgbColorPixels
+import com.example.lightrhythm.model.RealtimeColorResult
 import com.example.lightrhythm.model.RealtimeColorStatus
 import com.example.lightrhythm.model.RealtimeDetectionConfig
 import com.example.lightrhythm.model.FrameStripeAxis
@@ -23,8 +24,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-internal data class CurtainFrameDetections(val banding: RealtimeDetectionResult?, val moire: RealtimeMoireResult,
-    val rollingLuma: RollingLumaEvidence)
+internal data class CurtainFrameDetections(
+    val banding: RealtimeDetectionResult?,
+    val moire: RealtimeMoireResult,
+    val rollingLuma: RollingLumaEvidence,
+    val previewColor: RealtimeColorResult?,
+)
 
 /** Only called serially on the camera analyzer thread, before repair/rendering. */
 internal class CurtainLumaProbe {
@@ -46,13 +51,18 @@ internal class CurtainLumaProbe {
      */
     fun inspect(bitmap: Bitmap, timestampNs: Long, cameraStreamId: Long, selectionStreamId: Long,
         sensorRegion: CurtainRegion?, neutralSource: Boolean, analyzeMoire: Boolean = true,
-        moireOverride: RealtimeMoireResult? = null): CurtainFrameDetections {
+        moireOverride: RealtimeMoireResult? = null,
+        allowColorFallback: Boolean = true): CurtainFrameDetections {
         val raw = bitmapFrame(bitmap, timestampNs, cameraStreamId, neutralSource, needsLuma = true)
         val moire = if(analyzeMoire) moireMonitor.analyze(raw) else moireOverride ?: RealtimeMoireResult(
             timestampNs,cameraStreamId,raw.region,RealtimeMoireStatus.SCANNING,emptyList(),0,116,false,null)
         val rolling = rollingMonitor.analyze(raw)
         val banding = sensorRegion?.let { analyze(raw.copy(streamId = selectionStreamId), raw.region, it) }
-        return CurtainFrameDetections(banding, moire, rolling)
+        val focusedColor = banding?.color
+        val previewColor = if (allowColorFallback && focusedColor?.bands.isNullOrEmpty()) {
+            detectPreviewColor(raw) ?: focusedColor
+        } else focusedColor
+        return CurtainFrameDetections(banding, moire, rolling, previewColor)
     }
 
     private fun bitmapFrame(bitmap: Bitmap, timestampNs: Long, streamId: Long,
@@ -129,11 +139,15 @@ internal fun RealtimeDetectionResult?.curtainStatus(rolling: RollingLumaEvidence
     }
 }
 
-internal fun RealtimeDetectionResult?.curtainColorStatus(): String = when (this?.color?.status) {
-    RealtimeColorStatus.SUSPECTED_BROAD_COLOR_BAND -> "疑似宽幅彩色横纹"
-    RealtimeColorStatus.SPATIAL_COLOR_PATTERN -> if (this?.color?.neutralBackgroundConfirmed == true)
-        "发现宽幅颜色变化，正在确认" else "发现宽幅颜色变化，请确认原画面颜色"
-    RealtimeColorStatus.NO_CLEAR_COLOR_BANDING -> "暂无明确宽幅彩色横纹"
+internal fun RealtimeColorResult?.curtainColorStatus(rotationDegrees: Int): String = when (this?.status) {
+    RealtimeColorStatus.SUSPECTED_BROAD_COLOR_BAND, RealtimeColorStatus.SPATIAL_COLOR_PATTERN -> {
+        val axis = bands.maxByOrNull { it.chromaSpread }?.axis
+        val direction = if (axis == null) "" else if (
+            (axis == FrameStripeAxis.COLUMNS) != (rotationDegrees % 180 != 0)
+        ) "竖向" else "横向"
+        "疑似${direction}宽幅彩色条带"
+    }
+    RealtimeColorStatus.NO_CLEAR_COLOR_BANDING -> "暂无明确宽幅彩色条带"
     RealtimeColorStatus.NO_COLOR_DATA -> "当前帧缺少颜色数据"
     RealtimeColorStatus.STALE_FRAME -> "等待新帧"
     else -> "当前区域颜色证据不足"

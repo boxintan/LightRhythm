@@ -99,7 +99,7 @@ internal object CurtainLocator {
         return cutoff
     }
 
-    private fun largestBrightArea(width: Int, height: Int, luma: IntArray, threshold: Int): IntArray {
+    fun largestBrightArea(width: Int, height: Int, luma: IntArray, threshold: Int): IntArray {
         val bright = BooleanArray(luma.size) { luma[it] >= threshold }
         val queue = IntArray(luma.size)
         var largest = IntArray(0)

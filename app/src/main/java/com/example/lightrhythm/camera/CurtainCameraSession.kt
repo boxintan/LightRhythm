@@ -22,6 +22,7 @@ import com.example.lightrhythm.detection.AsyncMoireMonitor
 import com.example.lightrhythm.model.ArgbColorPixels
 import com.example.lightrhythm.model.LumaFrame
 import com.example.lightrhythm.model.RealtimeDetectionResult
+import com.example.lightrhythm.model.RealtimeColorResult
 import com.example.lightrhythm.model.RollingLumaEvidence
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -40,6 +41,7 @@ internal data class CameraFrame(
     val selection: CurtainFrameSelection? = null,
     val moireEvidence: RealtimeMoireResult? = null,
     val rollingEvidence: RollingLumaEvidence? = null,
+    val previewColor: RealtimeColorResult? = null,
 )
 
 internal data class CurtainFrameRequest(val revision: Long, val manualRegion: CurtainRegion?, val editing: Boolean = false,
@@ -124,10 +126,11 @@ internal class CurtainCameraSession(
             val settings = regionRequest()
             val selection = selectRegion(settings, bitmap, geometry)
             val evidence = lumaProbe.inspect(bitmap, timestamp, request, selection.streamId,
-                selection.sensorRegion, settings.neutralSource,analyzeMoire=false,
-                moireOverride=moireWorker.latest(timestamp,request))
+                selection.sensorRegion, settings.neutralSource, analyzeMoire = false,
+                moireOverride = moireWorker.latest(timestamp, request),
+                allowColorFallback = settings.manualRegion == null && !settings.editing)
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry,
-                evidence.banding, selection, evidence.moire, evidence.rollingLuma)
+                evidence.banding, selection, evidence.moire, evidence.rollingLuma, evidence.previewColor)
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")

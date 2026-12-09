@@ -204,7 +204,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 frame.timestampNanos - observed in 0..150_000_000L
         }
         val luma = evidence.curtainStatus(rolling)
-        val color = evidence.curtainColorStatus()
+        val color = frame.previewColor.curtainColorStatus(frame.geometry.rotation)
         val moire = frame.moireEvidence?.takeIf {
             val observed=it.latestObservationTimestampNs ?: it.timestampNs
             it.streamId == frame.sessionId && frame.timestampNanos-observed in 0..1_500_000_000L
