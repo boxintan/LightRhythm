@@ -8,19 +8,34 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
+import java.io.OutputStream
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Writes a new PNG preview, never the source Uri. Legacy callers must obtain write permission. */
-internal suspend fun savePhotoPreview(context: Context, bitmap: Bitmap): Uri = withContext(Dispatchers.IO) {
+internal suspend fun savePhotoPreview(context: Context, bitmap: Bitmap): Uri =
+    publishPhoto(context, "LightRhythm_preview_${UUID.randomUUID()}.png", "image/png") { output ->
+        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Image encoding failed" }
+    }
+
+/** Copies the capture or the full-size restoration without resampling or discarding EXIF. */
+internal suspend fun saveCameraPhoto(context: Context, file: File, refined: Boolean): Uri {
+    val name = if (refined) "LightRhythm_refined_${UUID.randomUUID()}.png" else "LightRhythm_${UUID.randomUUID()}.jpg"
+    return publishPhoto(context, name, if (refined) "image/png" else "image/jpeg") { output ->
+        file.inputStream().use { it.copyTo(output) }
+    }
+}
+
+private suspend fun publishPhoto(
+    context: Context, name: String, mimeType: String, write: (OutputStream) -> Unit,
+): Uri = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
-    val name = "LightRhythm_preview_${UUID.randomUUID()}.png"
     var legacyFile: File? = null
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, name)
-        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        put(MediaStore.Images.Media.MIME_TYPE, mimeType)
         if (Build.VERSION.SDK_INT >= 29) {
             put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LightRhythm")
             put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -36,9 +51,7 @@ internal suspend fun savePhotoPreview(context: Context, bitmap: Bitmap): Uri = w
     val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
         ?: error("Cannot create media entry")
     try {
-        resolver.openOutputStream(uri, "w")?.use { output ->
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Image encoding failed" }
-        } ?: error("Cannot open output")
+        resolver.openOutputStream(uri, "w")?.use(write) ?: error("Cannot open output")
         ensureActive()
         if (Build.VERSION.SDK_INT >= 29) {
             check(resolver.update(uri, ContentValues().apply {

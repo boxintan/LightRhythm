@@ -16,6 +16,7 @@ internal fun restoreBitmap(
     moireEvidence: Boolean = false,
     realtime: Boolean = false,
     sensorRows: Boolean = realtime,
+    colorAcrossColumns: Boolean = realtime,
 ): RestoredBitmap? {
     val pixels = IntArray(source.width * source.height)
     source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
@@ -23,7 +24,7 @@ internal fun restoreBitmap(
         pixels, source.width, source.height, mode, strength, region?.let { it::weight },
         allowLuma = allowLuma, moireEvidence = moireEvidence,
         analysisLimit = if (realtime) 256 else 384, lumaAcrossColumns = !sensorRows, parallelRows = realtime,
-        colorAcrossColumns = realtime,
+        colorAcrossColumns = colorAcrossColumns,
     ) ?: return null
     return RestoredBitmap(
         Bitmap.createBitmap(outcome.pixels, source.width, source.height, Bitmap.Config.ARGB_8888),

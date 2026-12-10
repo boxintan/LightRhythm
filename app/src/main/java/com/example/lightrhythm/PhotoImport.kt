@@ -214,13 +214,17 @@ internal fun PhotoImportScreen(
 }
 
 /** Decode only a bounded preview; never overwrite the source Uri. Call off the UI thread. */
-internal fun decodePhotoPreview(context: Context, uri: Uri): Bitmap {
+internal fun decodePhotoPreview(context: Context, uri: Uri): Bitmap = decodePhoto(context, uri, maxEdge = 1600)
+
+/** With no edge limit, decode the original resolution. Both paths honor EXIF orientation. */
+internal fun decodePhoto(context: Context, uri: Uri, maxEdge: Int? = null): Bitmap {
     val resolver = context.contentResolver
-    val maxEdge = 1600
     if (Build.VERSION.SDK_INT >= 28) {
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
-            val ratio = minOf(1.0, maxEdge.toDouble() / maxOf(info.size.width, info.size.height))
-            decoder.setTargetSize(maxOf(1, (info.size.width * ratio).toInt()), maxOf(1, (info.size.height * ratio).toInt()))
+            if (maxEdge != null) {
+                val ratio = minOf(1.0, maxEdge.toDouble() / maxOf(info.size.width, info.size.height))
+                decoder.setTargetSize(maxOf(1, (info.size.width * ratio).toInt()), maxOf(1, (info.size.height * ratio).toInt()))
+            }
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
     }
@@ -229,7 +233,7 @@ internal fun decodePhotoPreview(context: Context, uri: Uri): Bitmap {
     resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
     require(options.outWidth > 0 && options.outHeight > 0) { "Unsupported image" }
     var sample = 1
-    while (maxOf(options.outWidth, options.outHeight) / sample > maxEdge) sample *= 2
+    while (maxEdge != null && maxOf(options.outWidth, options.outHeight) / sample > maxEdge) sample *= 2
     options.inJustDecodeBounds = false
     options.inSampleSize = sample
     val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }

@@ -9,18 +9,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.lightrhythm.decodePhoto
 import com.example.lightrhythm.decodePhotoPreview
 import com.example.lightrhythm.restoration.restoreBitmap
-import com.example.lightrhythm.savePhotoPreview
+import com.example.lightrhythm.saveCameraPhoto
 import java.io.File
-import kotlin.math.max
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class CurtainStill(val original: Bitmap, val repaired: Bitmap?, val message: String)
+internal data class CurtainStill(
+    val source: File,
+    val original: Bitmap?,
+    val region: CurtainRegion?,
+    val rotation: Int,
+    val repaired: Bitmap? = null,
+) {
+    val refinedFile: File get() = File(source.parentFile, "${source.nameWithoutExtension}-refined.png")
+}
 
 internal class CurtainCaptureModel(application: Application) : AndroidViewModel(application) {
     var review by mutableStateOf<CurtainStill?>(null)
@@ -29,56 +36,105 @@ internal class CurtainCaptureModel(application: Application) : AndroidViewModel(
         private set
     var saving by mutableStateOf(false)
         private set
+    var refining by mutableStateOf(false)
+        private set
+    var showOriginal by mutableStateOf(true)
+        private set
     var message by mutableStateOf<String?>(null)
         private set
+    private var captureFile: File? = null
 
-    fun beginCapture(): Boolean {
-        if (takingPhoto || saving) return false
-        takingPhoto = true
+    fun beginCapture(): File? {
+        if (takingPhoto || review != null) return null
         message = null
-        return true
+        val folder = File(getApplication<Application>().cacheDir, "camera-captures")
+        val file = try {
+            check(folder.isDirectory || folder.mkdirs())
+            File.createTempFile("capture-", ".jpg", folder)
+        } catch (_: Exception) {
+            message = "无法创建照片，请检查手机存储空间。"
+            return null
+        }
+        captureFile = file
+        takingPhoto = true
+        return file
     }
 
-    fun captureFailed() {
+    fun captureFailed(file: File) {
+        file.delete()
+        if (captureFile != file) return
+        captureFile = null
         takingPhoto = false
         message = "拍照失败，请重试。"
     }
 
-    fun process(file: File, selectedRegion: CurtainRegion?, rotation: Int) {
+    fun showCapture(file: File, selectedRegion: CurtainRegion?, rotation: Int) {
+        if (captureFile != file) {
+            file.delete()
+            return
+        }
         viewModelScope.launch {
             try {
-                val context = getApplication<Application>()
                 val original = withContext(Dispatchers.IO) {
-                    val decoded = decodePhotoPreview(context, Uri.fromFile(file))
-                    val longest = max(decoded.width, decoded.height)
-                    if (longest <= 1600) decoded else {
-                        val scale = 1600f / longest
-                        Bitmap.createScaledBitmap(decoded, (decoded.width * scale).roundToInt(),
-                            (decoded.height * scale).roundToInt(), true).also { if (it !== decoded) decoded.recycle() }
-                    }
+                    decodePhotoPreview(getApplication<Application>(), Uri.fromFile(file))
                 }
-                review = withContext(Dispatchers.Default) {
-                    assessStill(original, selectedRegion, rotation)
-                }
+                review = CurtainStill(file, original, selectedRegion, rotation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                message = "原始照片已保留，无法生成修复预览。"
+                review = CurtainStill(file, null, selectedRegion, rotation)
+                message = "无法显示预览，仍可保存刚拍的照片。"
             } finally {
                 takingPhoto = false
             }
         }
     }
 
+    fun selectOriginal(original: Boolean) {
+        showOriginal = original
+    }
+
+    fun refine() {
+        val still = review ?: return
+        if (saving || refining || still.repaired != null) return
+        refining = true
+        message = null
+        val output = still.refinedFile
+        viewModelScope.launch {
+            try {
+                val context = getApplication<Application>()
+                val label = withContext(Dispatchers.Default) { refineStill(context, still, output) }
+                if (label == null) {
+                    message = "未发现可进一步修复的条纹。可以保存原图。"
+                    return@launch
+                }
+                val repaired = withContext(Dispatchers.IO) { decodePhotoPreview(context, Uri.fromFile(output)) }
+                showOriginal = false
+                review = still.copy(repaired = repaired)
+                message = "精修完成 · ${label}"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: OutOfMemoryError) {
+                message = "照片尺寸过大，精修未完成。可以保存原图。"
+            } catch (_: Exception) {
+                message = "精修失败，可以重试或保存原图。"
+            } finally {
+                if (review?.repaired == null) output.delete()
+                refining = false
+            }
+        }
+    }
+
     fun save() {
-        val fixed = review?.repaired ?: return
-        if (saving) return
+        val still = review ?: return
+        if (saving || refining) return
+        val refined = !showOriginal && still.repaired != null
         saving = true
         message = null
         viewModelScope.launch {
             try {
-                savePhotoPreview(getApplication<Application>(), fixed)
-                message = "修复副本已保存到相册 Pictures/LightRhythm。"
+                saveCameraPhoto(getApplication<Application>(), if (refined) still.refinedFile else still.source, refined)
+                message = if (refined) "精修副本已保存到相册。" else "照片已保存到相册。"
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -90,26 +146,59 @@ internal class CurtainCaptureModel(application: Application) : AndroidViewModel(
     }
 
     fun storagePermissionDenied() {
-        message = "未获得保存权限，修复预览仍可查看。"
+        message = "未获得相册保存权限。"
     }
 
     fun resumeCamera() {
-        if (saving) return
-        review = null
+        if (saving || refining) return
+        discardCapture()
         message = null
+    }
+
+    override fun onCleared() {
+        discardCapture()
+        super.onCleared()
+    }
+
+    private fun discardCapture() {
+        review?.refinedFile?.delete()
+        captureFile?.delete()
+        captureFile = null
+        review = null
+        showOriginal = true
     }
 }
 
-private fun assessStill(original: Bitmap, selectedRegion: CurtainRegion?, rotation: Int): CurtainStill {
-    val sensor = original.rotated(-rotation)
-    try {
-        val restored = restoreBitmap(sensor, region = selectedRegion?.inSensorCoordinates(rotation), sensorRows = true)
-            ?: return CurtainStill(original, null, "当前照片的修复证据不足，保留原图。")
-        val upright = restored.bitmap.rotated(rotation)
-        if (upright !== restored.bitmap) restored.bitmap.recycle()
-        return CurtainStill(original, upright, "已重新计算${restored.label}修复预览。")
+private fun refineStill(context: Application, still: CurtainStill, output: File): String? {
+    val original = decodePhoto(context, Uri.fromFile(still.source))
+    val sensor = try {
+        original.rotated(-still.rotation)
+    } catch (failure: Throwable) {
+        original.recycle()
+        throw failure
+    }
+    if (sensor !== original) original.recycle()
+    val restored = try {
+        restoreBitmap(sensor, region = still.region?.inSensorCoordinates(still.rotation),
+            sensorRows = true, colorAcrossColumns = true)
     } finally {
-        if (sensor !== original) sensor.recycle()
+        sensor.recycle()
+    }
+    if (restored == null) return null
+    val upright = try {
+        restored.bitmap.rotated(still.rotation)
+    } catch (failure: Throwable) {
+        restored.bitmap.recycle()
+        throw failure
+    }
+    if (upright !== restored.bitmap) restored.bitmap.recycle()
+    try {
+        output.outputStream().buffered().use {
+            check(upright.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        return restored.label
+    } finally {
+        upright.recycle()
     }
 }
 

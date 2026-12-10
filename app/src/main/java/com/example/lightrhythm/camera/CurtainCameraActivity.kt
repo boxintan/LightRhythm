@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.viewModels
@@ -16,9 +17,12 @@ import androidx.camera.core.ImageCaptureException
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -34,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -44,9 +49,7 @@ import com.example.lightrhythm.rhythmBackground
 import com.example.lightrhythm.ui.theme.LightRhythmTheme
 import com.example.lightrhythm.ui.theme.RhythmPalette as Palette
 import com.example.lightrhythm.ui.theme.enableRhythmEdgeToEdge
-import java.io.File
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
 
@@ -88,6 +91,7 @@ class CurtainCameraActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableRhythmEdgeToEdge()
+        val developerMode = developerCameraMode
         val glVersion = getSystemService(ActivityManager::class.java).deviceConfigurationInfo.reqGlEsVersion
         if (glVersion >= 0x30000) preview = CurtainPreview(this) {
             runOnUiThread { error = "无法初始化取景渲染。"; closeCamera() }
@@ -104,9 +108,12 @@ class CurtainCameraActivity : ComponentActivity() {
             LightRhythmTheme {
                 Scaffold { insets ->
                     val review = captureModel.review
-                    LaunchedEffect(review) { if (review != null) closeCamera() }
+                    val reviewing = review != null
+                    LaunchedEffect(reviewing) { if (reviewing) closeCamera() }
+                    BackHandler(enabled = reviewing, onBack = ::returnToCamera)
                     if (review != null) ReviewContent(review, Modifier.padding(insets))
-                    else CameraContent(Modifier.padding(insets))
+                    else if (developerMode) CameraContent(Modifier.padding(insets))
+                    else StandardCameraContent(Modifier.padding(insets))
                 }
             }
         }
@@ -253,36 +260,111 @@ class CurtainCameraActivity : ComponentActivity() {
         val settings = frameSettings.get()
         if (settings.editing || antiFlicker.state == AntiFlickerState.SCANNING) return
         val releaseExposure = session.reserveCapture() ?: return
-        if (!captureModel.beginCapture()) {
+        val file = captureModel.beginCapture()
+        if (file == null) {
             releaseExposure()
             return
         }
-        val folder = File(filesDir, "camera-originals")
-        if (!folder.isDirectory && !folder.mkdirs()) {
-            releaseExposure()
-            captureModel.captureFailed()
-            return
-        }
-        val file = File(folder, "LightRhythm_" + UUID.randomUUID() + ".jpg")
         try {
             camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
                 ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                         releaseExposure()
-                        captureModel.process(file, settings.manualRegion, current.rotation)
+                        captureModel.showCapture(file, settings.manualRegion, current.rotation)
                     }
 
                     override fun onError(exception: ImageCaptureException) {
                         releaseExposure()
-                        file.delete()
-                        captureModel.captureFailed()
+                        captureModel.captureFailed(file)
                         if (cameraActive && session.capture == null && !isDestroyed) openCamera()
                     }
                 })
         } catch (_: Exception) {
             releaseExposure()
-            file.delete()
-            captureModel.captureFailed()
+            captureModel.captureFailed(file)
+        }
+    }
+
+    private fun returnToCamera() {
+        if (captureModel.saving || captureModel.refining) return
+        captureModel.resumeCamera()
+        if (cameraActive && authorized) openCamera()
+    }
+
+    private fun canTakePhoto(): Boolean =
+        ready && geometry != null && !editingRegion && !captureModel.takingPhoto &&
+            antiFlicker.state != AntiFlickerState.SCANNING
+
+    @Composable
+    private fun StandardCameraContent(modifier: Modifier) {
+        BoxWithConstraints(modifier.fillMaxSize().background(Color(0xFF0B1018))) {
+            if (maxWidth > maxHeight) {
+                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    StandardViewfinder(Modifier.weight(1f).fillMaxHeight())
+                    ShutterControls(Modifier.width(112.dp).fillMaxHeight())
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    StandardViewfinder(Modifier.weight(1f).fillMaxWidth())
+                    ShutterControls(Modifier.fillMaxWidth().height(116.dp))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun StandardViewfinder(modifier: Modifier) {
+        Box(modifier) {
+            Viewfinder(Modifier.fillMaxSize(), showOverlay = false)
+            TextButton(
+                onClick = ::finish,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(
+                    Color(0xCC0B1018), CircleShape,
+                ),
+                colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+            ) { Text("返回") }
+            val failure = error ?: captureModel.message
+            if (!authorized || failure != null) {
+                Surface(
+                    Modifier.align(Alignment.Center).padding(20.dp),
+                    shape = RoundedCornerShape(20.dp), color = Color(0xE6161E2A),
+                    contentColor = Color.White,
+                ) {
+                    Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        failure?.let { Text(it) }
+                        if (!authorized) {
+                            Button(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("允许使用相机") }
+                        } else if (error != null && preview != null) {
+                            Button(onClick = ::openCamera) { Text("重新打开相机") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ShutterControls(modifier: Modifier) {
+        Column(modifier, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            val enabled = canTakePhoto()
+            val tint = Color.White.copy(alpha = if (enabled || captureModel.takingPhoto) 1f else .40f)
+            Box(
+                Modifier.size(72.dp).clip(CircleShape).border(3.dp, tint, CircleShape)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = ::takePhoto)
+                    .semantics { contentDescription = "拍照" },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (captureModel.takingPhoto) {
+                    CircularProgressIndicator(Modifier.size(28.dp), color = tint, strokeWidth = 2.dp)
+                } else {
+                    Box(Modifier.size(58.dp).background(tint, CircleShape))
+                }
+            }
+            if (antiFlicker.state == AntiFlickerState.SCANNING) {
+                Text("调整曝光…", Modifier.padding(top = 6.dp), color = tint,
+                    style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 
@@ -315,9 +397,10 @@ class CurtainCameraActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Viewfinder(modifier: Modifier) {
+    private fun Viewfinder(modifier: Modifier, showOverlay: Boolean = true) {
         Box(
-            modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF101E38)),
+            if (showOverlay) modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF101E38))
+            else modifier.background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
             preview?.let { surface ->
@@ -325,7 +408,7 @@ class CurtainCameraActivity : ComponentActivity() {
             }
             val selected = manualRegion ?: automaticRegion
             val size = geometry
-            if (size != null && selected != null) {
+            if (showOverlay && size != null && selected != null) {
                 CurtainOverlay(
                     size, selected, draggable = manualRegion != null,
                     onAdjustmentStart = {
@@ -361,7 +444,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 val scanning = antiFlicker.state == AntiFlickerState.SCANNING
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = ::takePhoto,
-                        enabled = ready && !editingRegion && !captureModel.takingPhoto && !scanning) {
+                        enabled = canTakePhoto()) {
                         Text(if (captureModel.takingPhoto) "正在处理…" else "拍照")
                     }
                     OutlinedButton(
@@ -437,28 +520,41 @@ class CurtainCameraActivity : ComponentActivity() {
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun ReviewContent(review: CurtainStill, modifier: Modifier) {
-        var original by remember(review) { mutableStateOf(review.repaired == null) }
+        val original = captureModel.showOriginal
+        val busy = captureModel.saving || captureModel.refining
         Column(modifier.fillMaxSize().rhythmBackground().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = !captureModel.saving, onClick = {
-                    captureModel.resumeCamera()
-                    if (cameraActive && authorized) openCamera()
-                }) { Text("继续拍摄") }
+                TextButton(enabled = !busy, onClick = ::returnToCamera) { Text("继续拍摄") }
                 Text("拍摄结果", style = MaterialTheme.typography.titleLarge)
             }
             val image = if (original) review.original else review.repaired ?: review.original
             Surface(Modifier.fillMaxWidth().weight(1f), shape = RoundedCornerShape(22.dp), color = Palette.Panel) {
-                Image(image.asImageBitmap(), if (original) "拍摄原图" else "拍摄修复图",
-                    Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
+                if (image != null) {
+                    Image(image.asImageBitmap(), if (original) "拍摄原图" else "拍摄修复图",
+                        Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
+                }
             }
-            Text(review.message)
             if (review.repaired != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = original, onClick = { original = true }, label = { Text("原图") })
-                    FilterChip(selected = !original, onClick = { original = false }, label = { Text("修复图") })
-                    Button(enabled = !captureModel.saving, onClick = ::savePreview) {
-                        Text(if (captureModel.saving) "正在保存…" else "保存修复副本")
+                    FilterChip(selected = original, onClick = { captureModel.selectOriginal(true) },
+                        enabled = !busy, label = { Text("原图") })
+                    FilterChip(selected = !original, onClick = { captureModel.selectOriginal(false) },
+                        enabled = !busy, label = { Text("精修图") })
+                }
+            }
+            if (captureModel.refining) LinearProgressIndicator(Modifier.fillMaxWidth())
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !busy, onClick = ::savePreview) {
+                    Text(when {
+                        captureModel.saving -> "正在保存…"
+                        !original -> "保存精修副本"
+                        else -> "保存"
+                    })
+                }
+                if (review.repaired == null) {
+                    OutlinedButton(enabled = !busy, onClick = captureModel::refine) {
+                        Text(if (captureModel.refining) "正在精修…" else "进一步修复")
                     }
                 }
             }

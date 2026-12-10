@@ -9,9 +9,25 @@ import java.io.File
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 
 class CurtainCameraUiTest {
-    @get:Rule val compose = createAndroidComposeRule<CurtainCameraActivity>()
+    @get:Rule(order = 0)
+    val developerMode = object : ExternalResource() {
+        private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+        private var previous = false
+
+        override fun before() {
+            previous = context.developerCameraMode
+            context.developerCameraMode = true
+        }
+
+        override fun after() {
+            context.developerCameraMode = previous
+        }
+    }
+
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<CurtainCameraActivity>()
 
     @Test fun antiFlickerStartsEnabledAndCanBePaused() {
         compose.waitUntil(30_000) { hasText("暂停防频闪") }
