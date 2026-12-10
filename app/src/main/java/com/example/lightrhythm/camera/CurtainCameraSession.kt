@@ -130,9 +130,10 @@ internal class CurtainCameraSession(
         worker.execute { meter.toggle() }
     }
 
-    fun reserveCapture(): (() -> Unit)? {
-        val meter = antiFlicker ?: return {}
-        return meter.reserveCapture()
+    fun reserveCapture(onReady: ((() -> Unit)?) -> Unit) {
+        val meter = antiFlicker
+        if (meter == null) onReady({})
+        else meter.reserveCapture(onReady)
     }
 
     private fun readFrame(image: ImageProxy, request: Long, meter: CurtainAntiFlicker?) {
@@ -146,9 +147,9 @@ internal class CurtainCameraSession(
             val geometry = FrameGeometry(bitmap.width, bitmap.height, rotation)
             val settings = regionRequest()
             val selection = selectRegion(settings, bitmap, geometry)
-            val wasProbingExposure = meter?.scanning == true
+            val wasProbingExposure = meter?.changingExposure == true
             meter?.inspect(image, crop, selection, settings.editing)
-            val probingExposure = wasProbingExposure || meter?.scanning == true
+            val probingExposure = wasProbingExposure || meter?.changingExposure == true
             val exposureRevision = meter?.exposureRevision ?: 0L
             if (trackedExposureRevision != exposureRevision) {
                 lumaProbe.reset()

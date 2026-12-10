@@ -5,6 +5,7 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.os.SystemClock
 import android.util.Log
 import androidx.camera.camera2.interop.applyCamera2InteropAsync
 import androidx.camera.core.CameraControl
@@ -18,7 +19,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 internal enum class AntiFlickerState {
-    UNAVAILABLE, READY, SCANNING, LOCKED, NO_IMPROVEMENT, PAUSED
+    UNAVAILABLE, READY, SCANNING, LOCKED, NO_IMPROVEMENT, INTERRUPTED, PAUSED
 }
 
 internal data class AntiFlickerStatus(
@@ -42,8 +43,12 @@ internal class FlickerCaptureResults : CameraCaptureSession.CaptureCallback() {
         val frame = result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: return
         val mode = result.get(CaptureResult.CONTROL_AE_MODE) ?: return
         if (time <= 0 || iso <= 0 || frame < time) return
+        record(timestamp, Frame(FlickerExposure(time, iso, frame), mode != CaptureResult.CONTROL_AE_MODE_OFF))
+    }
+
+    fun record(timestamp: Long, frame: Frame) {
         synchronized(frames) {
-            frames[timestamp] = Frame(FlickerExposure(time, iso, frame), mode != CaptureResult.CONTROL_AE_MODE_OFF)
+            frames[timestamp] = frame
             if (frames.size > 24) frames.remove(frames.keys.first())
         }
     }
@@ -62,7 +67,7 @@ internal class CurtainAntiFlicker(
     private val cameraActive: () -> Boolean,
     private val report: (AntiFlickerStatus) -> Unit,
 ) {
-    private enum class ExposureUse { READY, SCANNING, CAPTURING }
+    private enum class ExposureUse { READY, SCANNING, PREPARING_CAPTURE, CAPTURING }
 
     private data class Window(val crop: FrameRegion, val region: FrameRegion, val revision: Long)
     private data class Sample(val timestamp: Long, val reading: FlickerReading)
@@ -86,7 +91,11 @@ internal class CurtainAntiFlicker(
     private val trigger = FlickerScanTrigger()
     private val exposureUse = AtomicReference(ExposureUse.READY)
     private val pending = ArrayDeque<Sample>()
-    val scanning: Boolean get() = exposureUse.get() == ExposureUse.SCANNING
+    private val scanning: Boolean get() = exposureUse.get() == ExposureUse.SCANNING
+    val changingExposure: Boolean get() = when (exposureUse.get()) {
+        ExposureUse.SCANNING, ExposureUse.PREPARING_CAPTURE -> true
+        else -> false
+    }
     var exposureRevision = 0L
         private set
 
@@ -100,9 +109,67 @@ internal class CurtainAntiFlicker(
         else restoreAutomatic(AntiFlickerState.PAUSED)
     }
 
-    fun reserveCapture(): (() -> Unit)? {
-        if (!exposureUse.compareAndSet(ExposureUse.READY, ExposureUse.CAPTURING)) return null
-        return { exposureUse.compareAndSet(ExposureUse.CAPTURING, ExposureUse.READY) }
+    /** Main thread. A shutter press can take priority over an unfinished sweep. */
+    fun reserveCapture(onReady: ((() -> Unit)?) -> Unit) {
+        val previous = exposureUse.getAndUpdate {
+            when (it) {
+                ExposureUse.READY -> ExposureUse.CAPTURING
+                ExposureUse.SCANNING -> ExposureUse.PREPARING_CAPTURE
+                else -> it
+            }
+        }
+        when (previous) {
+            ExposureUse.READY -> onReady(::releaseCapture)
+            ExposureUse.SCANNING -> {
+                val requested = SystemClock.elapsedRealtime()
+                worker.execute {
+                    cancelSweep()
+                    val status = if (enabled) AntiFlickerState.INTERRUPTED else AntiFlickerState.PAUSED
+                    main.execute {
+                        if (cameraActive()) prepareAutomaticCapture(requested, status, onReady)
+                        else onReady(null)
+                    }
+                }
+            }
+            else -> onReady(null)
+        }
+    }
+
+    private fun releaseCapture() {
+        exposureUse.compareAndSet(ExposureUse.CAPTURING, ExposureUse.READY)
+    }
+
+    private fun prepareAutomaticCapture(
+        requested: Long, status: AntiFlickerState, onReady: ((() -> Unit)?) -> Unit,
+    ) {
+        var completed = false
+        fun complete(applied: Boolean) {
+            if (completed) return
+            completed = true
+            if (!applied || !cameraActive()) {
+                // The activity restarts the session instead of capturing with trial exposure settings.
+                onReady(null)
+                return
+            }
+            if (exposureUse.compareAndSet(ExposureUse.PREPARING_CAPTURE, ExposureUse.CAPTURING)) {
+                report(AntiFlickerStatus(status))
+                Log.i("CurtainAntiFlicker", "sweep interrupted for capture after ${SystemClock.elapsedRealtime() - requested} ms")
+                onReady(::releaseCapture)
+            }
+        }
+        val applied = try {
+            clearCaptureOptions()
+        } catch (_: Exception) {
+            complete(false)
+            return
+        }
+        val deadline = worker.schedule({ main.execute {
+            if (!applied.isDone) complete(false)
+        } }, EXPOSURE_STEP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        applied.addListener({
+            deadline.cancel(false)
+            complete(runCatching { applied.get() }.isSuccess)
+        }, main)
     }
 
     private fun startSweep(window: Window) {
@@ -110,7 +177,8 @@ internal class CurtainAntiFlicker(
         this.window = window
         trigger.markAttempted()
         postStatus(AntiFlickerStatus(AntiFlickerState.SCANNING))
-        measure(null) { baseline ->
+        // Exposure is already automatic here. Collect evidence from the live request.
+        measure(null, applyOptions = false) { baseline ->
             if (baseline == null || !baseline.reading.hasBands) {
                 restoreAutomatic(AntiFlickerState.NO_IMPROVEMENT)
             } else {
@@ -121,7 +189,8 @@ internal class CurtainAntiFlicker(
     }
 
     fun inspect(image: ImageProxy, crop: Rect, selection: CurtainFrameSelection, editing: Boolean) {
-        if (!enabled || exposureUse.get() == ExposureUse.CAPTURING) return
+        val use = exposureUse.get()
+        if (!enabled || use == ExposureUse.CAPTURING || use == ExposureUse.PREPARING_CAPTURE) return
         val measuring = step
         val locked = held
         val bounds = FrameRegion(crop.left, crop.top, crop.right, crop.bottom)
@@ -222,19 +291,23 @@ internal class CurtainAntiFlicker(
                 Log.i("CurtainAntiFlicker", "verified exposureNs=${verified.actual.timeNs} " +
                     "colorBands=${baseline.colorBands}->${verified.reading.colorBands} " +
                     "lumaBands=${baseline.bands}->${verified.reading.bands}")
-                exposureUse.compareAndSet(ExposureUse.SCANNING, ExposureUse.READY)
-                postStatus(AntiFlickerStatus(AntiFlickerState.LOCKED, verified.actual.timeNs))
+                if (exposureUse.compareAndSet(ExposureUse.SCANNING, ExposureUse.READY)) {
+                    postStatus(AntiFlickerStatus(AntiFlickerState.LOCKED, verified.actual.timeNs))
+                }
             } else restoreAutomatic(AntiFlickerState.NO_IMPROVEMENT)
         }
     }
 
-    private fun measure(exposure: FlickerExposure?, complete: (Measurement?) -> Unit) {
+    private fun measure(
+        exposure: FlickerExposure?, applyOptions: Boolean = true, complete: (Measurement?) -> Unit,
+    ) {
         val measuring = Step(exposure, complete)
         step = measuring
         pending.clear()
-        timeout = worker.schedule({ finish(measuring, null) }, 650, TimeUnit.MILLISECONDS)
+        timeout = worker.schedule({ finish(measuring, null) }, EXPOSURE_STEP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        if (!applyOptions) return
         main.execute {
-            if (cameraActive() && step === measuring) {
+            if (cameraActive() && scanning && step === measuring) {
                 if (exposure == null) clearCaptureOptions()
                 else control.applyCamera2InteropAsync {
                     captureRequest[CaptureRequest.CONTROL_AE_MODE] = CaptureRequest.CONTROL_AE_MODE_OFF
@@ -251,31 +324,38 @@ internal class CurtainAntiFlicker(
         step = null
         pending.clear()
         timeout?.cancel(false)
-        if (cameraActive()) measuring.complete(measurement)
+        if (cameraActive() && scanning) measuring.complete(measurement)
     }
 
     private fun restoreAutomatic(state: AntiFlickerState) {
         if (!reserveExposureUpdate()) return
+        cancelSweep()
+        main.execute {
+            if (!cameraActive() || !scanning) return@execute
+            val applied = clearCaptureOptions()
+            applied.addListener({
+                if (cameraActive() && runCatching { applied.get() }.isSuccess &&
+                    exposureUse.compareAndSet(ExposureUse.SCANNING, ExposureUse.READY)) {
+                    report(AntiFlickerStatus(state))
+                }
+            }, main)
+        }
+    }
+
+    private fun cancelSweep() {
         held = null
         window = null
         step = null
         pending.clear()
         timeout?.cancel(false)
         exposureRevision++
-        main.execute {
-            if (cameraActive()) {
-                clearCaptureOptions()
-                exposureUse.compareAndSet(ExposureUse.SCANNING, ExposureUse.READY)
-                report(AntiFlickerStatus(state))
-            }
-        }
     }
 
     private fun reserveExposureUpdate(): Boolean = exposureUse.get() == ExposureUse.SCANNING ||
         exposureUse.compareAndSet(ExposureUse.READY, ExposureUse.SCANNING)
 
     /** When stopping the session, also detach the metadata callback from the camera control. */
-    fun clearCaptureOptions(detach: Boolean = false) {
+    fun clearCaptureOptions(detach: Boolean = false) =
         control.applyCamera2InteropAsync {
             clearCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE)
             clearCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME)
@@ -283,9 +363,10 @@ internal class CurtainAntiFlicker(
             clearCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION)
             if (detach) repeatingCaptureCallback = null
         }
-    }
 
     private fun postStatus(status: AntiFlickerStatus) = main.execute {
         if (cameraActive()) report(status)
     }
 }
+
+private const val EXPOSURE_STEP_TIMEOUT_MS = 650L

@@ -255,33 +255,36 @@ class CurtainCameraActivity : ComponentActivity() {
     }
 
     private fun takePhoto() {
+        if (!canTakePhoto()) return
         val camera = session.capture ?: return
         val current = geometry ?: return
         val settings = frameSettings.get()
-        if (settings.editing || antiFlicker.state == AntiFlickerState.SCANNING) return
-        val releaseExposure = session.reserveCapture() ?: return
-        val file = captureModel.beginCapture()
-        if (file == null) {
-            releaseExposure()
-            return
-        }
-        try {
-            camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
-                ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
-                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                        releaseExposure()
-                        captureModel.showCapture(file, settings.manualRegion, current.rotation)
-                    }
+        val file = captureModel.beginCapture() ?: return
+        session.reserveCapture { releaseExposure ->
+            if (releaseExposure == null || !cameraActive || camera !== session.capture) {
+                releaseExposure?.invoke()
+                captureModel.captureFailed(file)
+                if (cameraActive && camera === session.capture) openCamera()
+                return@reserveCapture
+            }
+            try {
+                camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),
+                    ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                            releaseExposure()
+                            captureModel.showCapture(file, settings.manualRegion, current.rotation)
+                        }
 
-                    override fun onError(exception: ImageCaptureException) {
-                        releaseExposure()
-                        captureModel.captureFailed(file)
-                        if (cameraActive && session.capture == null && !isDestroyed) openCamera()
-                    }
-                })
-        } catch (_: Exception) {
-            releaseExposure()
-            captureModel.captureFailed(file)
+                        override fun onError(exception: ImageCaptureException) {
+                            releaseExposure()
+                            captureModel.captureFailed(file)
+                            if (cameraActive && session.capture == null && !isDestroyed) openCamera()
+                        }
+                    })
+            } catch (_: Exception) {
+                releaseExposure()
+                captureModel.captureFailed(file)
+            }
         }
     }
 
@@ -292,8 +295,7 @@ class CurtainCameraActivity : ComponentActivity() {
     }
 
     private fun canTakePhoto(): Boolean =
-        ready && geometry != null && !editingRegion && !captureModel.takingPhoto &&
-            antiFlicker.state != AntiFlickerState.SCANNING
+        ready && geometry != null && !editingRegion && !captureModel.takingPhoto
 
     @Composable
     private fun StandardCameraContent(modifier: Modifier) {
@@ -360,10 +362,6 @@ class CurtainCameraActivity : ComponentActivity() {
                 } else {
                     Box(Modifier.size(58.dp).background(tint, CircleShape))
                 }
-            }
-            if (antiFlicker.state == AntiFlickerState.SCANNING) {
-                Text("调整曝光…", Modifier.padding(top = 6.dp), color = tint,
-                    style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -471,6 +469,7 @@ class CurtainCameraActivity : ComponentActivity() {
                     AntiFlickerState.LOCKED -> String.format(Locale.ROOT, "快门已锁定在 %.2f 毫秒",
                         (antiFlicker.exposureNs ?: 0L) / 1_000_000.0)
                     AntiFlickerState.NO_IMPROVEMENT -> "未测到更好的快门，使用相机自动曝光"
+                    AntiFlickerState.INTERRUPTED -> "已结束试扫，使用相机自动曝光"
                     AntiFlickerState.PAUSED -> "防频闪已暂停，使用相机自动曝光"
                 }, style = MaterialTheme.typography.bodySmall, color = Palette.Muted)
                 Surface(
