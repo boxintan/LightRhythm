@@ -31,7 +31,7 @@ object ArtifactRestoration {
         require(width in 1..8192 && height in 1..8192 && pixels.size == width * height)
         require(analysisLimit in 128..640)
         if (min(width, height) < 48 || strength !in 0.01f..1f) return null
-        val (image, color, luma, moire, modes) = analyzeRestoration(
+        val (image, color, luma, moire, modes, colorWeight) = analyzeRestoration(
             pixels, width, height, mode, region, allowLuma, moireEvidence, analysisLimit,
             lumaAcrossColumns, colorAcrossColumns,
         ) ?: return null
@@ -64,7 +64,7 @@ object ArtifactRestoration {
                         moire != null -> strength * moire.surface.sample(image.width, sx, sy) *
                             ramp(y0, image.surfaceThreshold - 60f, image.surfaceThreshold - 19f) *
                             (1f - ramp(saturation, 78f, 140f))
-                        color != null -> strength * image.chromaWeight.sample(image.width, sx, sy) *
+                        colorWeight != null -> strength * colorWeight.sample(image.width, sx, sy) *
                             ramp(y0, image.surfaceThreshold - 48f, image.surfaceThreshold - 12f) *
                             (1f - ramp(saturation, 72f, 134f))
                         else -> 0f
@@ -125,6 +125,7 @@ internal data class RestorationPlan(
     val luma: LumaCorrection?,
     val moire: MoireCorrection?,
     val modes: List<RestorationMode>,
+    val colorWeight: FloatArray?,
 )
 
 internal fun analyzeRestoration(
@@ -133,16 +134,16 @@ internal fun analyzeRestoration(
     analysisLimit: Int, lumaAcrossColumns: Boolean, colorAcrossColumns: Boolean,
 ): RestorationPlan? {
     val image = AnalysisImage.create(pixels, width, height, analysisLimit, region)
-    val surface = image.surface()
     val planes = mode == RestorationMode.AUTO
-    val bandColor = if (planes || mode == RestorationMode.COLOR_BANDS) {
+    val surface = if (image.hasChroma && mode != RestorationMode.LUMA_BANDS) image.surface() else null
+    val bandColor = if (surface != null && (planes || mode == RestorationMode.COLOR_BANDS)) {
         image.colorBands(surface, columns = false) ?:
             if (colorAcrossColumns) image.colorBands(surface, columns = true) else null
     } else null
     val luma = if ((planes || mode == RestorationMode.LUMA_BANDS) && allowLuma) {
         image.lumaBands(lumaAcrossColumns, requireTextureDiversity = planes)
     } else null
-    val moire = if (mode == RestorationMode.MOIRE || (planes && luma == null)) {
+    val moire = if (surface != null && (mode == RestorationMode.MOIRE || (planes && luma == null))) {
         image.moire(surface, requireEvidence = mode != RestorationMode.MOIRE, likely = moireEvidence,
             bandColumns = bandColor?.columns)
     } else null
@@ -152,7 +153,9 @@ internal fun analyzeRestoration(
         if (luma != null) add(RestorationMode.LUMA_BANDS)
         if (moire != null) add(RestorationMode.MOIRE)
     }
-    return RestorationPlan(image, color, luma, moire, modes).takeIf { modes.isNotEmpty() }
+    if (modes.isEmpty()) return null
+    val colorWeight = if (color != null && surface != null) image.colorWeight(surface) else null
+    return RestorationPlan(image, color, luma, moire, modes, colorWeight)
 }
 
 internal fun luma(r: Float, g: Float, b: Float) = .299f * r + .587f * g + .114f * b
@@ -180,13 +183,12 @@ internal class AnalysisImage private constructor(
     val width: Int, val height: Int,
     val y: FloatArray, val blue: FloatArray, val red: FloatArray,
     val allowed: FloatArray,
+    val hasChroma: Boolean,
 ) {
     var surfaceThreshold = 90f
         private set
     private val horizontal = FloatArray(y.size)
     private val columnSums = FloatArray(width)
-    lateinit var chromaWeight: FloatArray
-        private set
 
     /** Bright connected surfaces can terminate at the image edge when the screen is clipped. */
     fun surface(): BooleanArray {
@@ -222,9 +224,12 @@ internal class AnalysisImage private constructor(
         }
         val result = BooleanArray(y.size)
         if (largest.size >= max(64, count / 9)) largest.forEach { result[it] = true }
-        val mask = boxMean(FloatArray(y.size) { if (result[it]) 1f else 0f }, 3)
-        chromaWeight = FloatArray(y.size) { allowed[it] * ramp(mask[it], .52f, .88f) }
         return result
+    }
+
+    fun colorWeight(surface: BooleanArray): FloatArray {
+        val mask = boxMean(FloatArray(y.size) { if (surface[it]) 1f else 0f }, 3)
+        return FloatArray(y.size) { allowed[it] * ramp(mask[it], .52f, .88f) }
     }
 
     /** Separable moving box mean with clipped border windows. */
@@ -273,6 +278,7 @@ internal class AnalysisImage private constructor(
             val red = FloatArray(y.size)
             val allowed = FloatArray(y.size) { 1f }
             val xBounds = IntArray(width + 1) { it * w / width }
+            var hasChroma = false
             for (row in 0 until height) {
                 val y0 = row * h / height
                 val y1 = (row + 1) * h / height
@@ -300,6 +306,7 @@ internal class AnalysisImage private constructor(
                         allowed[i] = 0f
                         continue
                     }
+                    hasChroma = hasChroma || r != g || g != b
                     val value = luma(r.toFloat() / n, g.toFloat() / n, b.toFloat() / n)
                     y[i] = value
                     red[i] = r.toFloat() / n - value
@@ -307,7 +314,7 @@ internal class AnalysisImage private constructor(
                     if (region != null) allowed[i] = region((col + .5f) / width, centerY)
                 }
             }
-            return AnalysisImage(width, height, y, blue, red, allowed)
+            return AnalysisImage(width, height, y, blue, red, allowed, hasChroma)
         }
     }
 }

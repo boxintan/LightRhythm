@@ -21,11 +21,11 @@ internal class PreviewRestoration(
             region: ((Float, Float) -> Float)?, allowLuma: Boolean, moireEvidence: Boolean,
         ): PreviewRestoration? {
             if (minOf(width, height) < 48) return null
-            val (image, color, luma, moire, modes) = analyzeRestoration(
+            val (image, color, luma, moire, modes, colorWeight) = analyzeRestoration(
                 pixels, width, height, RestorationMode.AUTO, region, allowLuma, moireEvidence,
                 ANALYSIS_LIMIT, lumaAcrossColumns = false, colorAcrossColumns = true,
             ) ?: return null
-            val mask = moire?.surface ?: color?.let { image.chromaWeight }
+            val mask = moire?.surface ?: colorWeight
             val blue = moire?.blue ?: color?.blue
             val red = moire?.red ?: color?.red
             val colorLuma = color?.luma?.takeIf { luma == null }
