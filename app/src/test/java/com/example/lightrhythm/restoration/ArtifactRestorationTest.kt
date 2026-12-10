@@ -16,6 +16,30 @@ class ArtifactRestorationTest {
     private val width = 320
     private val height = 240
 
+    @Test fun realtimeColorMapsKeepHorizontalAndVerticalCompensation() {
+        for (columns in listOf(false, true)) {
+            val pixels = scene { x, y ->
+                val gray = slide(x, y)
+                val coordinate = if (columns) x.toDouble() / width else y.toDouble() / height
+                val wave = sin(2 * PI * coordinate * 1.65 + .2)
+                rgb(gray + (10 * wave).roundToInt(), gray - (10 * wave).roundToInt(),
+                    gray + (26 * wave).roundToInt())
+            }
+            val maps = requireNotNull(PreviewRestoration.estimate(
+                pixels, width, height, region = null, allowLuma = false, moireEvidence = false,
+            ))
+            assertEquals(listOf(RestorationMode.COLOR_BANDS), maps.modes)
+            assertNull(maps.detailMap)
+            fun blueAt(fraction: Double): Float {
+                val x = ((if (columns) fraction else .5) * maps.width).toInt()
+                val y = ((if (columns) .5 else fraction) * maps.height).toInt()
+                return maps.colorMap[(y * maps.width + x) * 4]
+            }
+            assertTrue(blueAt(.12) < -5f)
+            assertTrue(blueAt(.44) > 5f)
+        }
+    }
+
     @Test fun coloredBandWithFewerThanTwoCyclesDoesNotNeedAPeriod() {
         val clean = scene { x, y -> val gray = slide(x, y); rgb(gray, gray, gray) }
         val degraded = scene { x, y ->

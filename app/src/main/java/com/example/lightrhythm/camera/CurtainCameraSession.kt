@@ -50,7 +50,7 @@ internal class CurtainCameraSession(
     private val context: Context,
     private val owner: LifecycleOwner,
     private val regionRequest: () -> CurtainFrameRequest,
-    private val onFrame: (CameraFrame) -> Unit,
+    private val onFrame: (CameraFrame, IntArray?) -> Unit,
     private val onReady: (Boolean) -> Unit,
     private val onError: (String) -> Unit,
     private val onAntiFlicker: (AntiFlickerStatus) -> Unit,
@@ -137,7 +137,7 @@ internal class CurtainCameraSession(
 
     private fun readFrame(image: ImageProxy, request: Long, meter: CurtainAntiFlicker?) {
         val received = SystemClock.elapsedRealtimeNanos()
-        val frame = try {
+        val (frame, pixels) = try {
             if (request != epoch.get()) return
             val crop = Rect(image.cropRect)
             val rotation = image.imageInfo.rotationDegrees
@@ -154,11 +154,13 @@ internal class CurtainCameraSession(
                 lumaProbe.reset()
                 trackedExposureRevision = exposureRevision
             }
-            val evidence = if (probingExposure) null else lumaProbe.inspect(
-                bitmap, timestamp, request, selection.streamId, selection.sensorRegion, settings.neutralSource,
-            )
+            val pixels = if (probingExposure) null else lumaProbe.copyPixels(bitmap)
+            val evidence = pixels?.let {
+                lumaProbe.inspect(bitmap, timestamp, request, selection.streamId, selection.sensorRegion,
+                    settings.neutralSource, it)
+            }
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry,
-                evidence?.banding, selection, evidence?.moire, evidence?.rollingLuma, probingExposure)
+                evidence?.banding, selection, evidence?.moire, evidence?.rollingLuma, probingExposure) to pixels
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")
@@ -167,7 +169,7 @@ internal class CurtainCameraSession(
         } finally {
             image.close()
         }
-        if (request == epoch.get()) onFrame(frame)
+        if (request == epoch.get()) onFrame(frame, pixels)
     }
 
     private fun selectRegion(

@@ -51,8 +51,8 @@ internal class CurtainLumaProbe {
      * The camera epoch is independent of manual curtain selection and neutral-source consent.
      */
     fun inspect(bitmap: Bitmap, timestampNs: Long, cameraStreamId: Long, selectionStreamId: Long,
-        sensorRegion: CurtainRegion?, neutralSource: Boolean): CurtainFrameDetections {
-        val raw = bitmapFrame(bitmap, timestampNs, cameraStreamId, neutralSource, needsLuma = true)
+        sensorRegion: CurtainRegion?, neutralSource: Boolean, preparedPixels: IntArray? = null): CurtainFrameDetections {
+        val raw = bitmapFrame(bitmap, timestampNs, cameraStreamId, neutralSource, needsLuma = true, preparedPixels)
         val moire = moireMonitor.analyze(raw)
         val rolling = rollingMonitor.analyze(raw)
         val banding = sensorRegion?.let { analyze(raw.copy(streamId = selectionStreamId), raw.region, it) }
@@ -60,13 +60,10 @@ internal class CurtainLumaProbe {
     }
 
     private fun bitmapFrame(bitmap: Bitmap, timestampNs: Long, streamId: Long,
-        neutralSource: Boolean, needsLuma: Boolean): LumaFrame {
-        val count = bitmap.width * bitmap.height
-        if (pixels.size != count) {
-            pixels = IntArray(count)
-            luminance = ByteBuffer.allocate(count)
-        }
-        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        neutralSource: Boolean, needsLuma: Boolean, preparedPixels: IntArray? = null): LumaFrame {
+        val pixels = preparedPixels ?: copyPixels(bitmap)
+        val count = pixels.size
+        if (luminance.capacity() != count) luminance = ByteBuffer.allocate(count)
         if (needsLuma) for (i in pixels.indices) {
             val p = pixels[i]
             val r = (p ushr 16) and 255; val g = (p ushr 8) and 255; val b = p and 255
@@ -75,6 +72,14 @@ internal class CurtainLumaProbe {
         return LumaFrame(timestampNs, bitmap.width, bitmap.height, luminance, bitmap.width,
             streamId = streamId, color = ArgbColorPixels(pixels, bitmap.width),
             assumeNeutralBackground = neutralSource)
+    }
+
+    // The analyzer owns this array until its synchronous onFrame callback returns.
+    fun copyPixels(bitmap: Bitmap): IntArray {
+        val count = bitmap.width * bitmap.height
+        if (pixels.size != count) pixels = IntArray(count)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return pixels
     }
 
     fun analyze(frame: LumaFrame, crop: FrameRegion, sensorRegion: CurtainRegion): RealtimeDetectionResult? {

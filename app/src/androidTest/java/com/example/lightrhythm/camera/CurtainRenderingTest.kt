@@ -4,6 +4,8 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
+import com.example.lightrhythm.restoration.PreviewRestoration
+import com.example.lightrhythm.restoration.RestorationMode
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -94,7 +96,8 @@ class CurtainRenderingTest {
 
     @Test fun restoredPixelsBelongToOneFrameAndOneSelection() {
         val original = Bitmap.createBitmap(10, 8, Bitmap.Config.ARGB_8888)
-        val restored = Bitmap.createBitmap(10, 8, Bitmap.Config.ARGB_8888)
+        val restored = PreviewRestoration(2, 2, FloatArray(16), FloatArray(16), 90f, false,
+            listOf(RestorationMode.COLOR_BANDS), true)
         try {
             val source = CameraFrame(9, 1, 400_000_000, 500_000_000, original, FrameGeometry(10, 8, 90))
             val frame = CurtainDisplayFrame(source, 3, CurtainRegion.Default, correction = null,
@@ -105,7 +108,6 @@ class CurtainRenderingTest {
             assertNull(frame.copy(frame = source.copy(id = 10)).usableRestoration(3, 550_000_000))
         } finally {
             original.recycle()
-            restored.recycle()
         }
     }
 }

@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.lightrhythm.model.RealtimeDetectionStatus
-import com.example.lightrhythm.restoration.restoreBitmap
+import com.example.lightrhythm.restoration.PreviewRestoration
 import com.example.lightrhythm.rhythmBackground
 import com.example.lightrhythm.ui.theme.LightRhythmTheme
 import com.example.lightrhythm.ui.theme.RhythmPalette as Palette
@@ -166,7 +166,7 @@ class CurtainCameraActivity : ComponentActivity() {
         moireMessage = null
     }
 
-    private fun onFrame(frame: CameraFrame) {
+    private fun onFrame(frame: CameraFrame, pixels: IntArray?) {
         if (!cameraActive || !session.isCurrent(frame)) return
         val settings = frameSettings.get()
         val selection = frame.selection ?: return
@@ -189,23 +189,19 @@ class CurtainCameraActivity : ComponentActivity() {
         val moireEvidence = frame.moireEvidence?.takeIf {
             it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos
         }
-        val restored = if (settings.editing || frame.probingExposure ||
+        val restored = if (settings.editing || pixels == null || preview?.showsCorrection != true ||
             SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS) null else try {
-            restoreBitmap(frame.bitmap, region = sensorRegion, allowLuma = hasLumaEvidence,
-                moireEvidence = moireEvidence?.isSuspected == true, realtime = true)
+            PreviewRestoration.estimate(pixels, frame.geometry.width, frame.geometry.height,
+                sensorRegion?.let { it::weight }, hasLumaEvidence, moireEvidence?.isSuspected == true)
         } catch (_: Exception) { null }
         if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) {
-            restored?.bitmap?.recycle()
             return
         }
         val overdue = SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS
-        val fixed = if (overdue) {
-            restored?.bitmap?.recycle()
-            null
-        } else restored
+        val fixed = restored.takeUnless { overdue }
         val uprightRegion = sensorRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
         preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default,
-            correction = null, restored = fixed?.let { RestoredPreview(frame.id, it.bitmap) }))
+            correction = null, restored = fixed?.let { RestoredPreview(frame.id, it) }))
         val message = when {
             frame.probingExposure -> "正在比较不同快门下的横纹"
             settings.editing -> "正在调整修复范围"

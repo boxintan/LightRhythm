@@ -31,27 +31,10 @@ object ArtifactRestoration {
         require(width in 1..8192 && height in 1..8192 && pixels.size == width * height)
         require(analysisLimit in 128..640)
         if (min(width, height) < 48 || strength !in 0.01f..1f) return null
-        val image = AnalysisImage.create(pixels, width, height, analysisLimit, region)
-        val surface = image.surface()
-        val planes = mode == RestorationMode.AUTO
-        val bandColor = if (planes || mode == RestorationMode.COLOR_BANDS) {
-            image.colorBands(surface, columns = false) ?:
-                if (colorAcrossColumns) image.colorBands(surface, columns = true) else null
-        } else null
-        val luma = if ((planes || mode == RestorationMode.LUMA_BANDS) && allowLuma) {
-            image.lumaBands(lumaAcrossColumns, requireTextureDiversity = planes)
-        } else null
-        val moire = if (mode == RestorationMode.MOIRE || (planes && luma == null)) {
-            image.moire(surface, requireEvidence = mode != RestorationMode.MOIRE, likely = moireEvidence,
-                bandColumns = bandColor?.columns)
-        } else null
-        val color = bandColor.takeIf { moire == null }
-        val modes = buildList {
-            if (color != null) add(RestorationMode.COLOR_BANDS)
-            if (luma != null) add(RestorationMode.LUMA_BANDS)
-            if (moire != null) add(RestorationMode.MOIRE)
-        }
-        if (modes.isEmpty()) return null
+        val (image, color, luma, moire, modes) = analyzeRestoration(
+            pixels, width, height, mode, region, allowLuma, moireEvidence, analysisLimit,
+            lumaAcrossColumns, colorAcrossColumns,
+        ) ?: return null
         val rendered = pixels.copyOf()
         val gridX = Array(width) { axisSample(it, width, image.width) }
         val gridY = Array(height) { axisSample(it, height, image.height) }
@@ -134,6 +117,42 @@ object ArtifactRestoration {
         return (255 shl 24) or ((value + red * scale).roundToInt() shl 16) or
             ((value + green * scale).roundToInt() shl 8) or (value + blue * scale).roundToInt()
     }
+}
+
+internal data class RestorationPlan(
+    val image: AnalysisImage,
+    val color: ColorBandCorrection?,
+    val luma: LumaCorrection?,
+    val moire: MoireCorrection?,
+    val modes: List<RestorationMode>,
+)
+
+internal fun analyzeRestoration(
+    pixels: IntArray, width: Int, height: Int, mode: RestorationMode,
+    region: ((Float, Float) -> Float)?, allowLuma: Boolean, moireEvidence: Boolean,
+    analysisLimit: Int, lumaAcrossColumns: Boolean, colorAcrossColumns: Boolean,
+): RestorationPlan? {
+    val image = AnalysisImage.create(pixels, width, height, analysisLimit, region)
+    val surface = image.surface()
+    val planes = mode == RestorationMode.AUTO
+    val bandColor = if (planes || mode == RestorationMode.COLOR_BANDS) {
+        image.colorBands(surface, columns = false) ?:
+            if (colorAcrossColumns) image.colorBands(surface, columns = true) else null
+    } else null
+    val luma = if ((planes || mode == RestorationMode.LUMA_BANDS) && allowLuma) {
+        image.lumaBands(lumaAcrossColumns, requireTextureDiversity = planes)
+    } else null
+    val moire = if (mode == RestorationMode.MOIRE || (planes && luma == null)) {
+        image.moire(surface, requireEvidence = mode != RestorationMode.MOIRE, likely = moireEvidence,
+            bandColumns = bandColor?.columns)
+    } else null
+    val color = bandColor.takeIf { moire == null }
+    val modes = buildList {
+        if (color != null) add(RestorationMode.COLOR_BANDS)
+        if (luma != null) add(RestorationMode.LUMA_BANDS)
+        if (moire != null) add(RestorationMode.MOIRE)
+    }
+    return RestorationPlan(image, color, luma, moire, modes).takeIf { modes.isNotEmpty() }
 }
 
 internal fun luma(r: Float, g: Float, b: Float) = .299f * r + .587f * g + .114f * b
