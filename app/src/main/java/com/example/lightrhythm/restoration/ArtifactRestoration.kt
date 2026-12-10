@@ -183,6 +183,8 @@ internal class AnalysisImage private constructor(
 ) {
     var surfaceThreshold = 90f
         private set
+    private val horizontal = FloatArray(y.size)
+    private val columnSums = FloatArray(width)
     lateinit var chromaWeight: FloatArray
         private set
 
@@ -196,16 +198,15 @@ internal class AnalysisImage private constructor(
         val bright = histogram.indexOfFirst { seen += it; seen > target }.coerceAtLeast(0)
         surfaceThreshold = (bright - 62f).coerceIn(76f, 173f)
         val eligible = BooleanArray(y.size) { y[it] >= surfaceThreshold && allowed[it] > .5f }
-        val visited = BooleanArray(y.size)
         val queue = IntArray(y.size)
         var largest = IntArray(0)
         for (start in eligible.indices) {
-            if (!eligible[start] || visited[start]) continue
+            if (!eligible[start]) continue
             var length = 0
             var current = 0
             fun add(i: Int) {
-                if (eligible[i] && !visited[i]) {
-                    visited[i] = true
+                if (eligible[i]) {
+                    eligible[i] = false
                     queue[length++] = i
                 }
             }
@@ -221,8 +222,44 @@ internal class AnalysisImage private constructor(
         }
         val result = BooleanArray(y.size)
         if (largest.size >= max(64, count / 9)) largest.forEach { result[it] = true }
-        val mask = boxMean(FloatArray(y.size) { if (result[it]) 1f else 0f }, width, height, 3)
+        val mask = boxMean(FloatArray(y.size) { if (result[it]) 1f else 0f }, 3)
         chromaWeight = FloatArray(y.size) { allowed[it] * ramp(mask[it], .52f, .88f) }
+        return result
+    }
+
+    /** Separable moving box mean with clipped border windows. */
+    fun boxMean(values: FloatArray, radius: Int): FloatArray {
+        val columnCounts = IntArray(width) { x -> min(width - 1, x + radius) - max(0, x - radius) + 1 }
+        val result = FloatArray(values.size)
+        for (y in 0 until height) {
+            val offset = y * width
+            var sum = 0f
+            for (x in 0 until min(width, radius)) sum += values[offset + x]
+            for (x in 0 until width) {
+                if (x + radius < width) sum += values[offset + x + radius]
+                if (x > radius) sum -= values[offset + x - radius - 1]
+                horizontal[offset + x] = sum / columnCounts[x]
+            }
+        }
+        // Each column keeps the same accumulation order while the image is read one row at a time.
+        columnSums.fill(0f)
+        for (y in 0 until min(height, radius)) {
+            val offset = y * width
+            for (x in 0 until width) columnSums[x] += horizontal[offset + x]
+        }
+        for (y in 0 until height) {
+            val offset = y * width
+            val entering = if (y + radius < height) (y + radius) * width else -1
+            val leaving = if (y > radius) (y - radius - 1) * width else -1
+            val count = min(height - 1, y + radius) - max(0, y - radius) + 1
+            for (x in 0 until width) {
+                var sum = columnSums[x]
+                if (entering >= 0) sum += horizontal[entering + x]
+                if (leaving >= 0) sum -= horizontal[leaving + x]
+                columnSums[x] = sum
+                result[offset + x] = sum / count
+            }
+        }
         return result
     }
 
@@ -235,71 +272,42 @@ internal class AnalysisImage private constructor(
             val blue = FloatArray(y.size)
             val red = FloatArray(y.size)
             val allowed = FloatArray(y.size) { 1f }
-            for (row in 0 until height) for (col in 0 until width) {
-                val x0 = col * w / width
-                val x1 = (col + 1) * w / width
+            val xBounds = IntArray(width + 1) { it * w / width }
+            for (row in 0 until height) {
                 val y0 = row * h / height
                 val y1 = (row + 1) * h / height
-                var r = 0
-                var g = 0
-                var b = 0
-                var n = 0
-                for (sy in y0 until y1) for (sx in x0 until x1) {
-                    val p = pixels[sy * w + sx]
-                    if (p ushr 24 != 255) continue
-                    r += p ushr 16 and 255
-                    g += p ushr 8 and 255
-                    b += p and 255
-                    n++
+                val centerY = (row + .5f) / height
+                for (col in 0 until width) {
+                    val x0 = xBounds[col]
+                    val x1 = xBounds[col + 1]
+                    var r = 0
+                    var g = 0
+                    var b = 0
+                    var n = 0
+                    for (sy in y0 until y1) {
+                        val offset = sy * w
+                        for (sx in x0 until x1) {
+                            val p = pixels[offset + sx]
+                            if (p ushr 24 != 255) continue
+                            r += p ushr 16 and 255
+                            g += p ushr 8 and 255
+                            b += p and 255
+                            n++
+                        }
+                    }
+                    val i = row * width + col
+                    if (n == 0) {
+                        allowed[i] = 0f
+                        continue
+                    }
+                    val value = luma(r.toFloat() / n, g.toFloat() / n, b.toFloat() / n)
+                    y[i] = value
+                    red[i] = r.toFloat() / n - value
+                    blue[i] = b.toFloat() / n - value
+                    if (region != null) allowed[i] = region((col + .5f) / width, centerY)
                 }
-                val i = row * width + col
-                if (n == 0) {
-                    allowed[i] = 0f
-                    continue
-                }
-                val value = luma(r.toFloat() / n, g.toFloat() / n, b.toFloat() / n)
-                y[i] = value
-                red[i] = r.toFloat() / n - value
-                blue[i] = b.toFloat() / n - value
-                if (region != null) allowed[i] = region((col + .5f) / width, (row + .5f) / height)
             }
             return AnalysisImage(width, height, y, blue, red, allowed)
         }
     }
-}
-
-/** Separable moving box mean with clipped border windows. */
-internal fun boxMean(values: FloatArray, width: Int, height: Int, radius: Int): FloatArray {
-    val horizontal = FloatArray(values.size)
-    val result = FloatArray(values.size)
-    for (y in 0 until height) {
-        val offset = y * width
-        var sum = 0f
-        for (x in 0 until min(width, radius)) sum += values[offset + x]
-        for (x in 0 until width) {
-            if (x + radius < width) sum += values[offset + x + radius]
-            if (x > radius) sum -= values[offset + x - radius - 1]
-            horizontal[offset + x] = sum / (min(width - 1, x + radius) - max(0, x - radius) + 1)
-        }
-    }
-    // Each column keeps the same accumulation order while the image is read one row at a time.
-    val columnSums = FloatArray(width)
-    for (y in 0 until min(height, radius)) {
-        val offset = y * width
-        for (x in 0 until width) columnSums[x] += horizontal[offset + x]
-    }
-    for (y in 0 until height) {
-        val offset = y * width
-        val entering = if (y + radius < height) (y + radius) * width else -1
-        val leaving = if (y > radius) (y - radius - 1) * width else -1
-        val count = min(height - 1, y + radius) - max(0, y - radius) + 1
-        for (x in 0 until width) {
-            var sum = columnSums[x]
-            if (entering >= 0) sum += horizontal[entering + x]
-            if (leaving >= 0) sum -= horizontal[leaving + x]
-            columnSums[x] = sum
-            result[offset + x] = sum / count
-        }
-    }
-    return result
 }

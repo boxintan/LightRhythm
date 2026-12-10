@@ -5,7 +5,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -35,13 +34,16 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): 
     val blueScratch = FloatArray(acrossCount)
     val redScratch = FloatArray(acrossCount)
     val luminanceScratch = FloatArray(acrossCount)
+    val acceptedPixels = IntArray(acrossCount)
+    val boundaries = IntArray(STRIPS + 1) { minAcross + (maxAcross - minAcross) * it / STRIPS }
     for (line in 0 until alongCount) for (strip in 0 until STRIPS) {
-        val start = minAcross + (maxAcross - minAcross) * strip / STRIPS
-        val end = minAcross + (maxAcross - minAcross) * (strip + 1) / STRIPS
+        val start = boundaries[strip]
+        val end = boundaries[strip + 1]
         var count = 0
         for (across in start until end) {
             val i = line * alongStride + across * acrossStride
             if (!surface[i] || maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > 69f) continue
+            acceptedPixels[count] = i
             luminanceScratch[count++] = y[i]
         }
         if (count < maxOf(5, (end - start) / 5)) continue
@@ -49,18 +51,17 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): 
         // Favor the brighter background over text, table fill and dark foreground occluders.
         val floor = luminanceScratch[count * 3 / 5] - 6f
         profiles[strip][2][line] = luminanceScratch[count * 3 / 4]
-        count = 0
-        for (across in start until end) {
-            val i = line * alongStride + across * acrossStride
-            if (!surface[i] || y[i] < floor ||
-                maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > 69f) continue
-            blueScratch[count] = blue[i]
-            redScratch[count++] = red[i]
+        var brightCount = 0
+        for (sample in 0 until count) {
+            val i = acceptedPixels[sample]
+            if (y[i] < floor) continue
+            blueScratch[brightCount] = blue[i]
+            redScratch[brightCount++] = red[i]
         }
-        Arrays.sort(blueScratch, 0, count)
-        Arrays.sort(redScratch, 0, count)
-        profiles[strip][0][line] = blueScratch[count / 2]
-        profiles[strip][1][line] = redScratch[count / 2]
+        Arrays.sort(blueScratch, 0, brightCount)
+        Arrays.sort(redScratch, 0, brightCount)
+        profiles[strip][0][line] = blueScratch[brightCount / 2]
+        profiles[strip][1][line] = redScratch[brightCount / 2]
     }
     val valid = BooleanArray(alongCount) { line -> profiles.count { it[0][line].isFinite() } >= 3 }
     if (valid.count { it } < alongCount / 3) return null
@@ -70,11 +71,20 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): 
         if (weights.count { it } < alongCount / 4) FloatArray(alongCount) { Float.NaN }
         else residual(channel, weights, radius)
     } }
-    val merged = Array(3) { channel ->
-        FloatArray(alongCount) { line ->
-            val votes = traces.mapNotNull { it[channel][line].takeIf(Float::isFinite) }.sorted()
-            if (votes.size >= 3) votes[votes.size / 2] else 0f
+    val votes = FloatArray(STRIPS)
+    fun consensus(strips: List<FloatArray>, line: Int, required: Int, missing: Float): Float {
+        var count = 0
+        for (strip in strips) {
+            val value = strip[line]
+            if (value.isFinite()) votes[count++] = value
         }
+        if (count < required) return missing
+        Arrays.sort(votes, 0, count)
+        return votes[count / 2]
+    }
+    val merged = Array(3) { channel ->
+        val strips = traces.map { it[channel] }
+        FloatArray(alongCount) { line -> consensus(strips, line, 3, 0f) }
     }
     val amplitudes = FloatArray(2) { rms(merged[it], valid) }
     var support = 0
@@ -91,10 +101,8 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): 
     if (strongest.max() < 2f || strongest.min() > -2f) return null
     if (columns) {
         // Check the unsmoothed profile so a real column boundary cannot become a soft wave in the fit.
-        val raw = FloatArray(alongCount) { line ->
-            val votes = profiles.mapNotNull { it[strongestChannel][line].takeIf(Float::isFinite) }.sorted()
-            if (votes.size >= 4) votes[votes.size / 2] else Float.NaN
-        }
+        val rawStrips = profiles.map { it[strongestChannel] }
+        val raw = FloatArray(alongCount) { line -> consensus(rawStrips, line, 4, Float.NaN) }
         val abruptThreshold = maxOf(4f, .55f * amplitudes[strongestChannel])
         var variation = 0f
         var abruptVariation = 0f
@@ -108,6 +116,9 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): 
     }
     val stripWidth = (maxAcross - minAcross).toFloat() / STRIPS
     val positions = FloatArray(acrossCount) { ((it + .5f - minAcross) / stripWidth - .5f).coerceIn(0f, STRIPS - 1f) }
+    val leftNodes = IntArray(acrossCount) { positions[it].toInt() }
+    val rightNodes = IntArray(acrossCount) { minOf(leftNodes[it] + 1, STRIPS - 1) }
+    val fractions = FloatArray(acrossCount) { positions[it] - leftNodes[it] }
     fun correctionPlane(channel: Int, limit: Float): FloatArray {
         val common = merged[channel]
         val local = traces.map { it[channel] }
@@ -124,10 +135,9 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): 
                 nodes[strip] = -(base + .85f * trusted[strip] * delta).coerceIn(-limit, limit) * .92f
             }
             for (across in 0 until acrossCount) {
-                val position = positions[across]
-                val left = floor(position).toInt()
-                val next = minOf(left + 1, STRIPS - 1)
-                values[line * alongStride + across * acrossStride] = nodes[left] + (nodes[next] - nodes[left]) * (position - left)
+                val left = nodes[leftNodes[across]]
+                val right = nodes[rightNodes[across]]
+                values[line * alongStride + across * acrossStride] = left + (right - left) * fractions[across]
             }
         }
         return values

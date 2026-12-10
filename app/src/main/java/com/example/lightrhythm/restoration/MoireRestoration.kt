@@ -13,29 +13,30 @@ internal fun AnalysisImage.moire(
 ): MoireCorrection? {
     if (surface.count { it } < y.size / 9) return null
     val radius = (maxOf(width, height) / 14).coerceAtLeast(5)
-    val guide = boxMean(y, width, height, radius)
-    val squares = boxMean(FloatArray(y.size) { y[it] * y[it] }, width, height, radius)
+    val guide = boxMean(y, radius)
+    val lumaSquared = FloatArray(y.size) { y[it] * y[it] }
+    val squares = boxMean(lumaSquared, radius)
     val variance = FloatArray(y.size) { (squares[it] - guide[it] * guide[it]).coerceAtLeast(0f) }
     fun filter(chroma: FloatArray, mean: FloatArray): FloatArray {
-        val product = boxMean(FloatArray(y.size) { chroma[it] * y[it] }, width, height, radius)
+        val product = boxMean(FloatArray(y.size) { chroma[it] * y[it] }, radius)
         val a = FloatArray(y.size) { ((product[it] - guide[it] * mean[it]) / (variance[it] + 26f)).coerceIn(-1.5f, 1.5f) }
         val b = FloatArray(y.size) { mean[it] - a[it] * guide[it] }
-        val ma = boxMean(a, width, height, radius)
-        val mb = boxMean(b, width, height, radius)
+        val ma = boxMean(a, radius)
+        val mb = boxMean(b, radius)
         return FloatArray(y.size) { ma[it] * y[it] + mb[it] }
     }
-    val blueMean = boxMean(blue, width, height, radius)
-    val redMean = boxMean(red, width, height, radius)
+    val blueMean = boxMean(blue, radius)
+    val redMean = boxMean(red, radius)
     val blueLow = filter(blue, blueMean)
     val redLow = filter(red, redMean)
     val activity = boxMean(FloatArray(y.size) { i ->
         if (surface[i]) maxOf(abs(blue[i] - blueLow[i]), abs(red[i] - redLow[i])) else 0f
-    }, width, height, maxOf(2, radius / 3))
+    }, maxOf(2, radius / 3))
     val active = activity.indices.count { surface[it] && activity[it] > 3.6f }
     if (requireEvidence && (active < y.size / 24 ||
             !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, bandColumns))) return null
     if (active == 0 && activity.max() < 1.8f) return null
-    val smallLuma = boxMean(y, width, height, 2)
+    val smallLuma = boxMean(y, 2)
     val edge = FloatArray(y.size) { abs(y[it] - smallLuma[it]) }
     for (i in y.indices) {
         // A moiré-contaminated guide can pull the false colors back into a smooth background.
@@ -49,11 +50,11 @@ internal fun AnalysisImage.moire(
     }
     // Fill small apparent dark holes in the screen caused by the wave. Retain the outside mask
     // and blend back to the original at the silhouette and manually selected boundaries.
-    val coverage = boxMean(FloatArray(y.size) { if (surface[it]) 1f else 0f }, width, height, 5)
+    val coverage = boxMean(FloatArray(y.size) { if (surface[it]) 1f else 0f }, 5)
     val mask = FloatArray(y.size) { allowed[it] * ramp(coverage[it], .40f, .82f) }
     val localRadius = maxOf(3, radius / 3)
-    val localMean = boxMean(y, width, height, localRadius)
-    val localSquare = boxMean(FloatArray(y.size) { y[it] * y[it] }, width, height, localRadius)
+    val localMean = boxMean(y, localRadius)
+    val localSquare = boxMean(lumaSquared, localRadius)
     val flatLuma = FloatArray(y.size) {
         val localVariance = localSquare[it] - localMean[it] * localMean[it]
         (1f - ramp(localVariance, 90f, 420f)) * (1f - ramp(edge[it], 4f, 12f))
@@ -67,13 +68,13 @@ private fun AnalysisImage.moireLuma(
     edge: FloatArray, flatLuma: FloatArray, radius: Int,
 ): FloatArray {
     val fitRadius = maxOf(5, radius / 2)
-    val lumaBase = boxMean(smallLuma, width, height, fitRadius)
+    val lumaBase = boxMean(smallLuma, fitRadius)
     val blueWave = FloatArray(y.size) { (blue[it] - blueLow[it]).coerceIn(-40f, 40f) }
     val redWave = FloatArray(y.size) { (red[it] - redLow[it]).coerceIn(-40f, 40f) }
     val lumaWave = FloatArray(y.size) { (smallLuma[it] - lumaBase[it]).coerceIn(-25f, 25f) }
     val support = FloatArray(y.size) { if (surface[it]) 1f - ramp(edge[it], 3f, 13f) else 0f }
     fun product(a: FloatArray, b: FloatArray): FloatArray =
-        boxMean(FloatArray(y.size) { a[it] * b[it] * support[it] }, width, height, fitRadius)
+        boxMean(FloatArray(y.size) { a[it] * b[it] * support[it] }, fitRadius)
 
     val bb = product(blueWave, blueWave)
     val rr = product(redWave, redWave)
