@@ -16,7 +16,9 @@ class RhythmHomeTest {
 
     @Test fun homeShowsItsActionsAndCanOpenTheSampleAfterReturningFromRepair() {
         compose.onNodeWithText("选择照片").assertHasClickAction()
-        if (BuildConfig.APPLICATION_ID == UPDATABLE_APPLICATION_ID) {
+        compose.onNodeWithText("实时修复").assertHasClickAction()
+        compose.onNodeWithText("设置").assertHasClickAction()
+        if (isUpdatableBuild) {
             compose.onNodeWithText("检查更新").assertHasClickAction()
         }
         compose.onNodeWithContentDescription("返回首页").assertDoesNotExist()

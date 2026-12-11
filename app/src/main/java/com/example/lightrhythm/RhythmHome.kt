@@ -79,6 +79,7 @@ internal fun RhythmHome(
     loading: Boolean,
     error: String?,
     onChoose: () -> Unit,
+    onCamera: (() -> Unit)?,
     onDemo: (() -> Unit)?,
     modifier: Modifier = Modifier,
     headerAction: @Composable () -> Unit,
@@ -115,6 +116,9 @@ internal fun RhythmHome(
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 HomeAction("选择照片", "从相册导入需要修正的照片", HomeGlyph.Photo, !loading, onChoose)
+                onCamera?.let {
+                    HomeAction("实时修复", "打开相机，预览横纹检测与修复", HomeGlyph.Camera, !loading, it)
+                }
                 onDemo?.let {
                     HomeAction("体验演示样片", "导入样片，看看修复前后的变化", HomeGlyph.Orb, !loading, it)
                 }
@@ -142,14 +146,18 @@ internal fun RhythmHome(
     }
 }
 
-private enum class HomeGlyph { Photo, Orb, Chevron }
+private enum class HomeGlyph { Photo, Camera, Orb, Chevron }
 
 @Composable
 private fun HomeAction(title: String, subtitle: String, glyph: HomeGlyph, enabled: Boolean, onClick: () -> Unit) {
     val primary = glyph == HomeGlyph.Photo
+    val camera = glyph == HomeGlyph.Camera
     val shape = RoundedCornerShape(22.dp)
-    val surface = if (primary) listOf(Color(0xFFEBF2FC), Color(0xFFDFE8F6))
-        else listOf(Color(0xFFE4EBF7), Color(0xFFF0F4FB))
+    val surface = when {
+        primary -> listOf(Color(0xFFEBF2FC), Color(0xFFDFE8F6))
+        camera -> listOf(Color(0xFFEEF2FC), Color(0xFFE5EAF9))
+        else -> listOf(Color(0xFFE4EBF7), Color(0xFFF0F4FB))
+    }
     Row(
         Modifier.fillMaxWidth().heightIn(min = if (primary) 78.dp else 68.dp)
             .alpha(if (enabled) 1f else 0.65f)
@@ -181,7 +189,11 @@ private fun HomeAction(title: String, subtitle: String, glyph: HomeGlyph, enable
         val arrowShape = RoundedCornerShape(50)
         Box(
             Modifier.size(32.dp).background(
-                if (primary) Palette.Blue else Color.Transparent, arrowShape,
+                when {
+                    primary -> Palette.Blue
+                    camera -> Color(0xFFD8E3F6)
+                    else -> Color.Transparent
+                }, arrowShape,
             ),
             contentAlignment = Alignment.Center,
         ) {
@@ -209,6 +221,11 @@ private fun ActionIcon(glyph: HomeGlyph, color: Color, modifier: Modifier) {
                     lineTo(16f * unit, 11f * unit)
                     lineTo(20f * unit, 15f * unit)
                 }, color, style = stroke)
+            }
+            HomeGlyph.Camera -> {
+                outline(3f, 6f, 18f, 14f, 3f)
+                drawLine(color, point(9f, 3.5f), point(15f, 3.5f), stroke.width, StrokeCap.Round)
+                drawCircle(color, 3.5f * unit, point(12f, 13f), style = stroke)
             }
             HomeGlyph.Orb -> {
                 drawCircle(Color(0xFFB4D5F6), 8f * unit, point(12f, 12f))

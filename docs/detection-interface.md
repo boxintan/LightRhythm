@@ -1,4 +1,18 @@
-# 横纹检测接口草案 v4
+# 横纹检测接口 v10
+
+2026-11-26：当前为工程原型，未建立独立真实场景验证，不能据开发照片回测宣称通用分类能力。v10 像素入口为 `row-region-periodicity-v10` / `row-region-broad-v10`，局部证据增加实际像素跨度检查，避免重叠窗口重复计票。摩尔纹为 `local-chroma-dual-v5`，同一周期须通过原始与归一化色差复核，并至少有三个不重叠来源矩形；`testedTiles` 记录实际尝试的空间中心数。结果字段兼容，仍不能把周期候选理解为已确认的成像干扰。方法、失败及验证边界见 [泛化审查](generalization-audit-v10.md)。
+
+2026-11-26：像素入口为 `row-region-periodicity-v9`，中性背景模式为 `row-region-broad-v9`。128/64 局部检测失败后独立尝试 256 窗口；再失败时检查高饱和颜色区域内的周期。新增可选 `BandingResult.localizedStripes`（默认空列表），每项为输入 Bitmap 像素坐标下的矩形、`StripeAxis`、`periodPixels`、通道与最弱支持条带相关值。横向周期以行为单位、竖向以列为单位；旧行序列字段不改成区域数据。新证据沿用 `SUSPECTED_LOCAL_BANDING`，禁止整行修复。摩尔纹算法保持 v4。已改善及仍漏检的照片、参数、验证见 [v9 记录](new-samples-v9.md)。以下保留历史接口演进。
+
+2026-11-26：像素入口为 `row-local-periodicity-v8`，中性背景模式为 `row-local-broad-v8`。局部候选必须在至少两列获得上下位置的持续支持，并使用未按倾斜过滤的周期相容位置排查矛盾；支持比例沿用 `DetectionConfig.minRegionSupport`。倾斜方向按周期相关与残差幅度的乘积选择。函数、字段及坐标含义不变，摩尔纹版本不变。参数、13 号百叶窗反例和验证见 [v8 记录](blinds-false-positive-v8.md)。以下为历史记录。
+
+2026-11-25 更新：像素入口版本为 `row-local-periodicity-v7`（确认中性背景时 `row-local-broad-v7`）。局部回退先检查 128 像素窗口，失败后独立检查 64 窗口，不累加尺度票数。`LocalStripeTile.sourceMarginRows` 分别为 16/8，读取范围须使用返回值；`LocalBandingEvidence.testedCells` 是所选尺度的空间位置数。公开函数和原有字段含义不变。摩尔纹版本为 `local-chroma-recurrence-v4`，仅优化矩形像素读取，候选判据保持。详见 [本轮验证](detection-tile-scale-v7.md)。以下为历史演进记录。
+
+2026-11-25：Bitmap 与桌面像素入口已增加局部/倾斜条纹回退，版本 `row-local-periodicity-v6`；确认中性原内容时为 `row-local-broad-v6`。新增 `SUSPECTED_LOCAL_BANDING` 与 `localBandingEvidence`，计入 `isSuspected`。旧行统计字段仍表示整行结果，局部结果必须读取独立证据，不能据此执行整行修复。底层 `analyzeDetectionProfiles` 的 v4 语义不变。详见 [本轮接口与照片验证](local-stripes-and-moire-v3.md)。下文保留历史演进记录。
+
+摩尔纹检测现有独立接口 `detectMoire(Bitmap): MoireResult`，不更改本接口的周期和状态语义。App 并行展示两类结果，摩尔纹候选禁止送入横纹修复。实现范围与照片验证见 [彩色摩尔纹检测](moire-detection.md)。
+
+宽幅模式更新：新增可选参数 `assumeNeutralBackground = false`。调用方确认白色/灰色原画面时可置 true，组合版本变为 row-color-broad-v5，附加 broadColorEvidence；无周期而有宽幅证据时为 SUSPECTED_BROAD_COLOR_BAND。默认周期 v4 行为不变，新枚举也计入 isSuspected，不能据此直接调用明暗修复。详见 [宽幅检测](broad-color-detection.md)。
 
 2026-11-23：补充低于最小周期的整数倍候选排除规则，防止短周期纹理绕过 minPeriodRows。字段及坐标不变，组合版本为 row-color-periodicity-v4，关闭颜色分支后的明暗版本为 row-periodicity-v2；以下 v3/v2 说明保留为历史接口演进。详见 [v4 检测验证](detection-v4-minimum-period.md)。
 

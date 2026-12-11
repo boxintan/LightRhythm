@@ -31,6 +31,27 @@ class PhotoDetectionIntegrationTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun parallelDetectorsMatchSerialEvidenceAndKeepTheirSharedSource() = runBlocking {
+        val width=320; val height=384
+        val pixels=IntArray(width*height) { i ->
+            val wave=(20*sin(2*PI*((i/width)/15.0+(i%width)*(i%width)/18000.0))).toInt()
+            (255 shl 24) or ((180+wave) shl 16) or (180 shl 8) or (180-wave)
+        }
+        val bitmap=Bitmap.createBitmap(pixels,width,height,Bitmap.Config.ARGB_8888)
+        try {
+            val banding=detectBanding(bitmap)
+            val moire=com.example.lightrhythm.detection.detectMoire(bitmap)
+            repeat(3) {
+                val result=PhotoDetectionPipeline().run(bitmap)
+                assertEquals(banding,result.result)
+                assertEquals(moire,result.moire)
+            }
+            val after=IntArray(pixels.size)
+            bitmap.getPixels(after,0,width,0,0,width,height)
+            assertArrayEquals(pixels,after)
+        } finally { bitmap.recycle() }
+    }
+
     private fun colorSample(): File {
         val width = 960
         val height = 720
@@ -65,8 +86,10 @@ class PhotoDetectionIntegrationTest {
             compose.onNodeWithContentDescription("所选照片预览").assertExists()
             compose.onNodeWithContentDescription("修复预览").assertDoesNotExist()
             compose.onNodeWithText("生成修复预览").performScrollTo().performClick()
-            awaitText("颜色横带暂不支持修复")
-            compose.onNodeWithContentDescription("修复预览").assertDoesNotExist()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription("修复预览").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("修复预览").assertExists()
             assertArrayEquals(before, file.readBytes())
         } finally { file.delete() }
     }
@@ -94,6 +117,8 @@ class PhotoDetectionIntegrationTest {
             val before = file.readBytes()
             compose.setContent { MaterialTheme { PhotoImportWithSample(Uri.fromFile(file)) } }
             awaitText("疑似明暗横纹")
+            compose.onNodeWithText("修复方式 · 自动").performScrollTo().performClick()
+            compose.onNodeWithText("明暗频闪", substring = false).performClick()
             compose.onNodeWithText("生成修复预览").performScrollTo().performClick()
             awaitText("修复预览耗时：")
             compose.onNodeWithContentDescription("修复预览").assertIsDisplayed()
