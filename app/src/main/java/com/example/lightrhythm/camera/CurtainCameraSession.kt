@@ -9,6 +9,7 @@ import android.util.Rational
 import android.util.Size
 import androidx.camera.camera2.interop.applyCamera2InteropAsync
 import androidx.camera.camera2.interop.cameraCharacteristics
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -25,6 +26,7 @@ import com.example.lightrhythm.model.RealtimeDetectionResult
 import com.example.lightrhythm.model.RollingLumaEvidence
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -40,10 +42,17 @@ internal data class CameraFrame(
     val moireEvidence: RealtimeMoireResult? = null,
     val rollingEvidence: RollingLumaEvidence? = null,
     val probingExposure: Boolean = false,
+    val adjustingZoom: Boolean = false,
 )
 
-internal data class CurtainFrameRequest(val revision: Long, val manualRegion: CurtainRegion?, val editing: Boolean = false,
-    val neutralSource: Boolean = false)
+internal data class CurtainFrameRequest(
+    val revision: Long,
+    val manualRegion: CurtainRegion?,
+    val editing: Boolean = false,
+    val neutralSource: Boolean = false,
+    val zoomRevision: Long = 0,
+    val zoomPending: Boolean = false,
+)
 internal data class CurtainFrameSelection(val revision: Long, val streamId: Long, val sensorRegion: CurtainRegion?)
 
 internal class CurtainCameraSession(
@@ -54,6 +63,7 @@ internal class CurtainCameraSession(
     private val onReady: (Boolean) -> Unit,
     private val onError: (String) -> Unit,
     private val onAntiFlicker: (AntiFlickerStatus) -> Unit,
+    private val onZoom: (CurtainZoom?, failed: Boolean) -> Unit,
 ) {
     private val main = ContextCompat.getMainExecutor(context)
     private val worker = Executors.newSingleThreadScheduledExecutor()
@@ -61,16 +71,22 @@ internal class CurtainCameraSession(
     private val frameIds = AtomicLong()
     private val lumaProbe = CurtainLumaProbe()
     private var trackedExposureRevision = 0L
+    private var trackedZoomRevision = 0L
+    private var zoomFramesToSettle = 0
     private val regionTracker = CurtainRegionTracker()
     private var trackedRevision = -1L
     private var trackedGeometry: FrameGeometry? = null
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
     private var antiFlicker: CurtainAntiFlicker? = null
+    private var camera: Camera? = null
+    private var zoom: CurtainZoom? = null
+    private var appliedZoomRatio = 1f
+    private var zoomRequest = 0L
     var capture: ImageCapture? = null
         private set
 
-    fun start(rotation: Int, portrait: Boolean) {
+    fun start(rotation: Int, portrait: Boolean, preferredZoom: Float) {
         stop()
         val request = epoch.get()
         val future = ProcessCameraProvider.getInstance(context)
@@ -97,6 +113,7 @@ internal class CurtainCameraSession(
                 val group = UseCaseGroup.Builder().setViewPort(ViewPort.Builder(ratio, rotation).build())
                     .addUseCase(analyzer).addUseCase(photo).build()
                 val camera = cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                this.camera = camera
                 provider = cameraProvider
                 analysis = analyzer
                 capture = photo
@@ -117,12 +134,41 @@ internal class CurtainCameraSession(
                 } else null
                 antiFlicker = meter
                 onAntiFlicker(AntiFlickerStatus(if (meter != null) AntiFlickerState.READY else AntiFlickerState.UNAVAILABLE))
+                camera.cameraInfo.zoomState.value?.let { state ->
+                    appliedZoomRatio = state.zoomRatio
+                    zoom = CurtainZoom(state.zoomRatio, state.minZoomRatio, state.maxZoomRatio)
+                    if (!setZoomRatio(preferredZoom)) onZoom(zoom, false)
+                }
                 analyzer.setAnalyzer(worker) { image -> readFrame(image, request, meter) }
                 onReady(true)
             } catch (_: Exception) {
                 onError("相机启动失败，请检查权限或重新打开相机。")
             }
         }, main)
+    }
+
+    /** Main thread. Only the latest CameraX zoom result can resume analysis. */
+    fun setZoomRatio(ratio: Float): Boolean {
+        val camera = camera ?: return false
+        val current = zoom ?: return false
+        if (!current.supported || !ratio.isFinite()) return false
+        val target = ratio.coerceIn(current.minimum, current.maximum)
+        if (abs(target - current.ratio) < .005f) return false
+        val session = epoch.get()
+        val request = ++zoomRequest
+        val pending = current.copy(ratio = target, pending = true)
+        zoom = pending
+        onZoom(pending, false)
+        val change = camera.cameraControl.setZoomRatio(target)
+        change.addListener({
+            if (session != epoch.get() || zoomRequest != request) return@addListener
+            val applied = runCatching { change.get() }.isSuccess
+            if (applied) appliedZoomRatio = target
+            val settled = pending.copy(ratio = appliedZoomRatio, pending = false)
+            zoom = settled
+            onZoom(settled, !applied)
+        }, main)
+        return true
     }
 
     fun toggleAntiFlicker() {
@@ -146,22 +192,31 @@ internal class CurtainCameraSession(
             val bitmap = boundPreview(image.toBitmap(), crop)
             val geometry = FrameGeometry(bitmap.width, bitmap.height, rotation)
             val settings = regionRequest()
-            val selection = selectRegion(settings, bitmap, geometry)
+            if (trackedZoomRevision != settings.zoomRevision) {
+                trackedZoomRevision = settings.zoomRevision
+                // Drain recently queued analysis frames after CameraX confirms the new crop.
+                zoomFramesToSettle = if (settings.zoomPending) 0 else 2
+                lumaProbe.reset()
+            }
+            val adjustingZoom = settings.zoomPending || zoomFramesToSettle > 0
+            if (zoomFramesToSettle > 0) zoomFramesToSettle--
+            val selection = selectRegion(settings, bitmap, geometry, adjustingZoom)
             val wasProbingExposure = meter?.changingExposure == true
-            meter?.inspect(image, crop, selection, settings.editing)
+            meter?.inspect(image, crop, selection, settings.editing || adjustingZoom)
             val probingExposure = wasProbingExposure || meter?.changingExposure == true
             val exposureRevision = meter?.exposureRevision ?: 0L
             if (trackedExposureRevision != exposureRevision) {
                 lumaProbe.reset()
                 trackedExposureRevision = exposureRevision
             }
-            val pixels = if (probingExposure) null else lumaProbe.copyPixels(bitmap)
+            val pixels = if (probingExposure || adjustingZoom) null else lumaProbe.copyPixels(bitmap)
             val evidence = pixels?.let {
                 lumaProbe.inspect(bitmap, timestamp, request, selection.streamId, selection.sensorRegion,
                     settings.neutralSource, it)
             }
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry,
-                evidence?.banding, selection, evidence?.moire, evidence?.rollingLuma, probingExposure) to pixels
+                evidence?.banding, selection, evidence?.moire, evidence?.rollingLuma,
+                probingExposure, adjustingZoom) to pixels
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")
@@ -174,7 +229,7 @@ internal class CurtainCameraSession(
     }
 
     private fun selectRegion(
-        settings: CurtainFrameRequest, bitmap: Bitmap, geometry: FrameGeometry,
+        settings: CurtainFrameRequest, bitmap: Bitmap, geometry: FrameGeometry, adjustingZoom: Boolean,
     ): CurtainFrameSelection {
         if (trackedRevision != settings.revision || trackedGeometry != geometry) {
             regionTracker.reset()
@@ -182,7 +237,7 @@ internal class CurtainCameraSession(
             trackedGeometry = geometry
         }
         val region = when {
-            settings.editing -> null
+            settings.editing || adjustingZoom -> null
             settings.manualRegion != null -> settings.manualRegion.inSensorCoordinates(geometry.rotation)
             else -> regionTracker.update(CurtainLocator.locate(bitmap))
         }
@@ -193,6 +248,9 @@ internal class CurtainCameraSession(
 
     fun stop() {
         epoch.incrementAndGet()
+        camera = null
+        zoom = null
+        onZoom(null, false)
         antiFlicker?.clearCaptureOptions(detach = true)
         antiFlicker = null
         onAntiFlicker(AntiFlickerStatus(AntiFlickerState.UNAVAILABLE))

@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -51,6 +52,7 @@ import com.example.lightrhythm.ui.theme.RhythmPalette as Palette
 import com.example.lightrhythm.ui.theme.enableRhythmEdgeToEdge
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.hypot
 
 class CurtainCameraActivity : ComponentActivity() {
@@ -61,6 +63,10 @@ class CurtainCameraActivity : ComponentActivity() {
     private var ready by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
     private var geometry by mutableStateOf<FrameGeometry?>(null)
+    private var zoom by mutableStateOf<CurtainZoom?>(null)
+    private var preferredZoom = 1f
+    private var zoomStable by mutableStateOf(true)
+    private var zoomRevision = 0L
     private var manualRegion by mutableStateOf<CurtainRegion?>(null)
     private var automaticRegion by mutableStateOf<CurtainRegion?>(null)
     private var editingRegion by mutableStateOf(false)
@@ -100,9 +106,11 @@ class CurtainCameraActivity : ComponentActivity() {
             manualRegion = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
         }
         neutralSource = savedInstanceState?.getBoolean("neutralSource") == true
+        preferredZoom = savedInstanceState?.getFloat("zoomRatio", 1f) ?: 1f
         refreshFrameRegion()
         session = CurtainCameraSession(
             this, this, frameSettings::get, ::onFrame, { ready = it }, { error = it }, { antiFlicker = it },
+            ::updateZoom,
         )
         setContent {
             LightRhythmTheme {
@@ -150,6 +158,7 @@ class CurtainCameraActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("neutralSource", neutralSource)
+        outState.putFloat("zoomRatio", preferredZoom)
         manualRegion?.let { region ->
             outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
         }
@@ -160,9 +169,37 @@ class CurtainCameraActivity : ComponentActivity() {
     private fun openCamera() {
         if (preview == null) return
         error = null
+        zoom = null
+        zoomStable = true
         refreshFrameRegion()
         session.start(windowManager.defaultDisplay.rotation,
-            resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
+            resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE, preferredZoom)
+    }
+
+    private fun updateZoom(state: CurtainZoom?, failed: Boolean) {
+        val prior = zoom
+        zoom = state
+        if (state == null) return
+        preferredZoom = state.ratio
+        if (failed) {
+            manualRegion = null
+            Toast.makeText(this, "相机未能切换到该倍率，请重试。", Toast.LENGTH_SHORT).show()
+        }
+        if (state.pending != (prior?.pending == true)) {
+            zoomStable = false
+            zoomRevision++
+            refreshFrameRegion()
+        }
+    }
+
+    private fun changeZoom(ratio: Float) {
+        val current = zoom ?: return
+        if (!ready || editingRegion || captureModel.takingPhoto || !ratio.isFinite()) return
+        val target = ratio.coerceIn(current.minimum, current.maximum)
+        if (abs(target - current.ratio) < .005f) return
+        // A user-drawn rectangle only describes the crop in which it was drawn.
+        manualRegion = null
+        session.setZoomRatio(target)
     }
 
     private fun closeCamera() {
@@ -210,6 +247,7 @@ class CurtainCameraActivity : ComponentActivity() {
         preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default,
             correction = null, restored = fixed?.let { RestoredPreview(frame.id, it) }))
         val message = when {
+            frame.adjustingZoom -> "变焦后正在重新检测"
             frame.probingExposure -> "正在比较不同快门下的横纹"
             settings.editing -> "正在调整修复范围"
             fixed != null -> "本帧已校正${fixed.label}"
@@ -229,6 +267,7 @@ class CurtainCameraActivity : ComponentActivity() {
             runOnUiThread {
                 if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) {
                     geometry = frame.geometry
+                    zoomStable = !frame.adjustingZoom
                     detectionMessage = message
                     automaticRegion = uprightRegion.takeIf { settings.manualRegion == null }
                     lumaMessage = luma
@@ -247,10 +286,14 @@ class CurtainCameraActivity : ComponentActivity() {
             else -> SEARCHING
         }
         automaticRegion = null
-        val settings = CurtainFrameRequest(frameSettings.get().revision + 1, manualRegion, editing, neutralSource)
+        val settings = CurtainFrameRequest(
+            frameSettings.get().revision + 1, manualRegion, editing, neutralSource,
+            zoomRevision = zoomRevision, zoomPending = zoom?.pending == true,
+        )
         frameSettings.set(settings)
         lumaMessage = null
         colorMessage = null
+        moireMessage = null
         preview?.setCorrectionRevision(settings.revision)
     }
 
@@ -295,7 +338,7 @@ class CurtainCameraActivity : ComponentActivity() {
     }
 
     private fun canTakePhoto(): Boolean =
-        ready && geometry != null && !editingRegion && !captureModel.takingPhoto
+        ready && geometry != null && zoomStable && !editingRegion && !captureModel.takingPhoto
 
     @Composable
     private fun StandardCameraContent(modifier: Modifier) {
@@ -396,9 +439,14 @@ class CurtainCameraActivity : ComponentActivity() {
 
     @Composable
     private fun Viewfinder(modifier: Modifier, showOverlay: Boolean = true) {
+        val zoomState = zoom
+        val canZoom = zoomState?.supported == true && ready && !editingRegion && !captureModel.takingPhoto
+        val area = modifier.pinchCameraZoom(canZoom) { scale ->
+            zoom?.let { changeZoom(it.ratio * scale) }
+        }.semantics { contentDescription = "相机取景" }
         Box(
-            if (showOverlay) modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF101E38))
-            else modifier.background(Color.Black),
+            if (showOverlay) area.clip(RoundedCornerShape(24.dp)).background(Color(0xFF101E38))
+            else area.background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
             preview?.let { surface ->
@@ -406,7 +454,7 @@ class CurtainCameraActivity : ComponentActivity() {
             }
             val selected = manualRegion ?: automaticRegion
             val size = geometry
-            if (showOverlay && size != null && selected != null) {
+            if (showOverlay && zoomStable && size != null && selected != null) {
                 CurtainOverlay(
                     size, selected, draggable = manualRegion != null,
                     onAdjustmentStart = {
@@ -422,6 +470,10 @@ class CurtainCameraActivity : ComponentActivity() {
             }
             if (authorized && !ready && error == null) {
                 CircularProgressIndicator(color = Palette.Panel)
+            }
+            if (zoomState?.supported == true) {
+                CurtainZoomControls(zoomState, canZoom, ::changeZoom, Modifier.align(Alignment.BottomCenter)
+                    .padding(horizontal = 8.dp, vertical = 12.dp))
             }
         }
     }
@@ -446,7 +498,7 @@ class CurtainCameraActivity : ComponentActivity() {
                         Text(if (captureModel.takingPhoto) "正在处理…" else "拍照")
                     }
                     OutlinedButton(
-                        enabled = !captureModel.takingPhoto && !editingRegion && !scanning,
+                        enabled = zoomStable && !captureModel.takingPhoto && !editingRegion && !scanning,
                         onClick = {
                             manualRegion = if (manualRegion == null) automaticRegion ?: CurtainRegion.Default else null
                             refreshFrameRegion()

@@ -1,12 +1,15 @@
 package com.example.lightrhythm.camera
 
 import android.graphics.Bitmap
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
@@ -45,6 +48,27 @@ class CurtainCameraUiTest {
 
     private fun hasText(text: String): Boolean =
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+
+    @Test fun cameraZoomCanUseShortcutsAndPinch() {
+        compose.waitUntil(30_000) { hasText("手动调框") }
+        assumeTrue("The camera has a 2× zoom shortcut", hasText("2×"))
+        compose.onNodeWithText("1×").assertIsSelected()
+        compose.onNodeWithText("2×").performClick().assertIsSelected()
+        compose.onNodeWithText("1×").performClick().assertIsSelected()
+
+        compose.onNodeWithContentDescription("相机取景").performTouchInput {
+            val offset = Offset(width * .12f, 0f)
+            down(0, center - offset)
+            down(1, center + offset)
+            updatePointerTo(0, center - offset * 1.5f)
+            updatePointerTo(1, center + offset * 1.5f)
+            move()
+            up(0)
+            up(1)
+        }
+        val zoom = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "当前变焦 1.5×")
+        compose.waitUntil(5_000) { compose.onAllNodes(zoom).fetchSemanticsNodes().isNotEmpty() }
+    }
 
     @Test fun cameraFeedsColorDataAndDisplaysDetectionSeparatelyFromRepair() {
         compose.waitUntil(30_000) {
