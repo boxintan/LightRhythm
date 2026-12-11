@@ -1,0 +1,3 @@
+# Versions used for the first MOV replay; install into a local environment or build directory.
+av==19.0.2
+numpy==2.3.5

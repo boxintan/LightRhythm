@@ -3,6 +3,7 @@ package com.example.lightrhythm
 import android.Manifest
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -23,12 +24,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.lightrhythm.camera.CurtainCameraActivity
+import com.example.lightrhythm.restoration.RestorationMode
 import com.example.lightrhythm.ui.theme.RhythmPalette as Palette
 
 @Composable
@@ -53,6 +57,10 @@ internal fun PhotoImportRoute(
         detecting = model.detecting, detection = model.detection, detectionError = model.detectionError,
         showOriginal = model.showOriginal, onShowOriginalChange = model::showOriginal,
         onDetectPhoto = model::detectAgain,
+        neutralBackground = model.neutralBackground,
+        onNeutralBackgroundChange = model::changeNeutralBackground,
+        restorationMode = model.restorationMode,
+        onRestorationModeChange = if (model.hasLocalRestorationModes) model::selectRestorationMode else null,
         onSelectPhoto = {
             try {
                 picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
@@ -69,6 +77,7 @@ internal fun PhotoImportRoute(
         },
         onProcessPhoto = model::process,
         onBack = model::returnHome,
+        onOpenCamera = { context.startActivity(Intent(context, CurtainCameraActivity::class.java)) },
         onDemo = {
             model.select(Uri.Builder().scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
                 .authority(context.packageName).appendPath(R.drawable.rhythm_demo_banding.toString()).build())
@@ -77,6 +86,7 @@ internal fun PhotoImportRoute(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhotoImportScreen(
     bitmap: Bitmap?, loading: Boolean, error: String?,
@@ -90,14 +100,19 @@ internal fun PhotoImportScreen(
     detection: TimedDetectionResult? = null,
     detectionError: String? = null,
     onDetectPhoto: () -> Unit = {},
+    neutralBackground: Boolean = false,
+    onNeutralBackgroundChange: (Boolean) -> Unit = {},
     showOriginal: Boolean = false,
     onShowOriginalChange: (Boolean) -> Unit = {},
+    onOpenCamera: (() -> Unit)? = null,
     onDemo: (() -> Unit)? = null,
     headerAction: @Composable () -> Unit = {},
+    restorationMode: RestorationMode = RestorationMode.AUTO,
+    onRestorationModeChange: ((RestorationMode) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
 ) {
     if (bitmap == null) {
-        RhythmHome(loading, error, onSelectPhoto, onDemo, modifier, headerAction)
+        RhythmHome(loading, error, onSelectPhoto, onOpenCamera, onDemo, modifier, headerAction)
         return
     }
     val busy = loading || detecting || processing || saving
@@ -107,7 +122,14 @@ internal fun PhotoImportScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("照片修复", style = MaterialTheme.typography.titleLarge)
-            OutlinedButton(onClick = onSelectPhoto, enabled = !busy) { Text("选择照片") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onSelectPhoto, enabled = !busy) { Text("选择照片") }
+                onOpenCamera?.let { open -> TextButton(onClick = open, enabled = !busy) { Text("实时修复") } }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = neutralBackground, onCheckedChange = onNeutralBackgroundChange, enabled = !busy)
+                Text("原画面应为白色或灰色（检测宽幅色带）")
+            }
             OutlinedButton(onClick = onDetectPhoto, enabled = !busy) {
                 Text(if (detection == null) "检测横纹" else "重新检测")
             }
@@ -117,6 +139,22 @@ internal fun PhotoImportScreen(
             }
             detectionError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             detection?.let { DetectionResultCard(it) }
+            if (onRestorationModeChange != null) {
+                var showModes by remember { mutableStateOf(false) }
+                Box {
+                    OutlinedButton(onClick = { showModes = true }, enabled = !busy) {
+                        Text("修复方式 · ${restorationMode.title}")
+                    }
+                    DropdownMenu(expanded = showModes, onDismissRequest = { showModes = false }) {
+                        RestorationMode.entries.forEach { mode ->
+                            DropdownMenuItem(text = { Text(mode.title) }, onClick = {
+                                onRestorationModeChange(mode)
+                                showModes = false
+                            })
+                        }
+                    }
+                }
+            }
             Button(onClick = onProcessPhoto, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Text("生成修复预览")
             }
@@ -180,13 +218,17 @@ internal fun PhotoImportScreen(
 }
 
 /** Decode only a bounded preview; never overwrite the source Uri. Call off the UI thread. */
-internal fun decodePhotoPreview(context: Context, uri: Uri): Bitmap {
+internal fun decodePhotoPreview(context: Context, uri: Uri): Bitmap = decodePhoto(context, uri, maxEdge = 1600)
+
+/** With no edge limit, decode the original resolution. Both paths honor EXIF orientation. */
+internal fun decodePhoto(context: Context, uri: Uri, maxEdge: Int? = null): Bitmap {
     val resolver = context.contentResolver
-    val maxEdge = 1600
     if (Build.VERSION.SDK_INT >= 28) {
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
-            val ratio = minOf(1.0, maxEdge.toDouble() / maxOf(info.size.width, info.size.height))
-            decoder.setTargetSize(maxOf(1, (info.size.width * ratio).toInt()), maxOf(1, (info.size.height * ratio).toInt()))
+            if (maxEdge != null) {
+                val ratio = minOf(1.0, maxEdge.toDouble() / maxOf(info.size.width, info.size.height))
+                decoder.setTargetSize(maxOf(1, (info.size.width * ratio).toInt()), maxOf(1, (info.size.height * ratio).toInt()))
+            }
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
     }
@@ -195,7 +237,7 @@ internal fun decodePhotoPreview(context: Context, uri: Uri): Bitmap {
     resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
     require(options.outWidth > 0 && options.outHeight > 0) { "Unsupported image" }
     var sample = 1
-    while (maxOf(options.outWidth, options.outHeight) / sample > maxEdge) sample *= 2
+    while (maxEdge != null && maxOf(options.outWidth, options.outHeight) / sample > maxEdge) sample *= 2
     options.inJustDecodeBounds = false
     options.inSampleSize = sample
     val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
