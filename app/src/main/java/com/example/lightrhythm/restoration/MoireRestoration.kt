@@ -113,6 +113,7 @@ private fun AnalysisImage.hasAlternatingChroma(
             var before = 0
             var stable = 0
             var pending = 0
+            var lastSignal = 0
             for (i in 0 until length step step) {
                 val index = if (columns) i * width + line else line * width + i
                 if (!surface[index]) {
@@ -134,6 +135,13 @@ private fun AnalysisImage.hasAlternatingChroma(
                 val difference = db - dr
                 val sign = if (difference >= 4) 1 else if (difference <= -4) -1 else 0
                 if (sign == 0) continue
+                // Do not join isolated colour residuals across flat table cells.
+                if (rejectColorEdges && i - lastSignal > maxOf(5, length / 16)) {
+                    before = 0
+                    stable = 0
+                    pending = 0
+                }
+                lastSignal = i
                 stable = if (sign == pending) stable + 1 else 1
                 pending = sign
                 if (stable == 2) {

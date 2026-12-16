@@ -33,6 +33,37 @@ class PreviewBandRecallTest {
         }
     }
 
+    @Test fun horizontalGradientCannotHideAReversingColumnWave() {
+        for (period in listOf(75.0, 91.0, 205.0)) {
+            val pixels = scene { x, y ->
+                val background = (22 * sin(1.5 * PI * y / height)).roundToInt()
+                background + wave(x, period, 10)
+            }
+            val result = requireNotNull(preview(pixels))
+            val decision = requireNotNull(result.bandDecision)
+            assertTrue(decision.columns && decision.gain > 0f)
+            assertTrue(result.colorMap.all { it.isFinite() })
+        }
+    }
+
+    @Test fun tiltedPanelsNeedAContinuousSignalBetweenTheirEdges() {
+        fun panels(x: Int, y: Int) = if ((x + y / 12) / 50 % 2 == 1) 14 else -14
+        assertNull(preview(scene(::panels))?.bandDecision)
+        for (period in listOf(205.0, 240.0, 259.0)) {
+            val pixels = scene { x, y -> panels(x, y) + wave(x, period, 6) }
+            val maps = requireNotNull(preview(pixels))
+            assertTrue(maps.bandDecision?.columns == true)
+            assertTrue(maps.colorMap.all { it.isFinite() })
+        }
+    }
+
+    @Test fun monotoneColumnTintDoesNotReplaceRealRows() {
+        val pixels = scene { x, y -> wave(y, 75.0, 14) + 32 * x / width - 16 }
+        val result = requireNotNull(preview(pixels)?.bandDecision)
+        assertFalse(result.columns)
+        assertTrue(result.gain > 0f)
+    }
+
     @Test fun weakSmoothBandsNeedAgreementAcrossTheSurface() {
         for (columns in listOf(false, true)) {
             val pixels = scene { x, y -> wave(if (columns) x else y, 67.0, 3) }

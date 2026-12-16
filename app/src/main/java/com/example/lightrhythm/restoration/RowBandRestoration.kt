@@ -17,6 +17,8 @@ internal data class ColorBandCorrection(
 internal data class LumaCorrection(val gains: FloatArray, val columns: Boolean, val score: Float)
 
 private const val STRIPS = 5
+private const val CHROMA_LIMIT = 69f
+private const val MIN_BAND_CONFIDENCE = .55f
 private const val MIN_CHROMA_RMS = 2.4f
 internal const val STRONG_BAND_CONFIDENCE = .90f
 
@@ -28,10 +30,21 @@ private class BandCandidate(val confidence: Float, val build: () -> ColorBandCor
  * Check the second axis before running the direction-sensitive moire test. */
 internal fun AnalysisImage.previewBands(surface: BooleanArray): ColorBandCorrection? {
     val rows = bandCandidate(surface, columns = false, recover = true)
-    if (rows != null && rows.confidence >= .55f) return rows.build()
-    val cols = bandCandidate(surface, columns = true, recover = true)
-    val chosen = if (rows == null || (cols != null && cols.confidence >= STRONG_BAND_CONFIDENCE)) cols else rows
-    return chosen?.build?.invoke()
+    val weakRows = rows != null && rows.confidence < MIN_BAND_CONFIDENCE
+    if (rows == null || weakRows) {
+        val cols = bandCandidate(surface, columns = true, recover = true)
+        if (cols != null && (rows == null || cols.confidence >= STRONG_BAND_CONFIDENCE)) return cols.build()
+    }
+    // Recheck the axis disadvantaged by the row-first search. Replacing a
+    // credible row candidate requires a clearer reversal and a strong score.
+    // BandPolicy retains unit gain throughout its neutral 0.45–0.55 zone.
+    // A borderline secondary score must not displace an active neutral map.
+    val rejectedRows = rows != null && rows.confidence < .45f
+    val limit = if (rows != null && !rejectedRows) .30f else .50f
+    val alternate = bandCandidate(surface, columns = true, recover = true, pairedDriftLimit = limit)
+    val minimum = if (rejectedRows) MIN_BAND_CONFIDENCE else STRONG_BAND_CONFIDENCE
+    if (alternate != null && alternate.confidence >= minimum) return alternate.build()
+    return rows?.build?.invoke()
 }
 
 internal fun AnalysisImage.colorBands(
@@ -42,9 +55,10 @@ internal fun AnalysisImage.colorBands(
 private fun AnalysisImage.bandCandidate(
     surface: BooleanArray, columns: Boolean, collectFeatures: Boolean = false, vivid: Boolean = false,
     recover: Boolean = false,
+    pairedDriftLimit: Float? = null,
 ): BandCandidate? {
     if (surface.count { it } < y.size / 8) return null
-    val chromaLimit = if (vivid) 175f else 69f
+    val paired = pairedDriftLimit != null
     val alongCount = if (columns) width else height
     val acrossCount = if (columns) height else width
     val alongStride = if (columns) 1 else width
@@ -57,37 +71,43 @@ private fun AnalysisImage.bandCandidate(
     if (minAcross < 0) return null
     val maxAcross = supported.indexOfLast { it >= alongCount / 8 } + 1
     val profiles = Array(STRIPS) { Array(3) { FloatArray(alongCount) { Float.NaN } } }
-    val blueScratch = FloatArray(acrossCount)
-    val redScratch = FloatArray(acrossCount)
-    val luminanceScratch = FloatArray(acrossCount)
-    val acceptedPixels = IntArray(acrossCount)
     val boundaries = IntArray(STRIPS + 1) { minAcross + (maxAcross - minAcross) * it / STRIPS }
-    for (line in 0 until alongCount) for (strip in 0 until STRIPS) {
-        val start = boundaries[strip]
-        val end = boundaries[strip + 1]
-        var count = 0
-        for (across in start until end) {
-            val i = line * alongStride + across * acrossStride
-            if (!surface[i] || maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > chromaLimit) continue
-            acceptedPixels[count] = i
-            luminanceScratch[count++] = y[i]
+    if (pairedDriftLimit != null) {
+        require(columns && recover)
+        if (!pairedColumns(surface, profiles, boundaries, pairedDriftLimit)) return null
+    } else {
+        val chromaLimit = if (vivid) 175f else CHROMA_LIMIT
+        val blueScratch = FloatArray(acrossCount)
+        val redScratch = FloatArray(acrossCount)
+        val luminanceScratch = FloatArray(acrossCount)
+        val acceptedPixels = IntArray(acrossCount)
+        for (line in 0 until alongCount) for (strip in 0 until STRIPS) {
+            val start = boundaries[strip]
+            val end = boundaries[strip + 1]
+            var count = 0
+            for (across in start until end) {
+                val i = line * alongStride + across * acrossStride
+                if (!surface[i] || maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > chromaLimit) continue
+                acceptedPixels[count] = i
+                luminanceScratch[count++] = y[i]
+            }
+            if (count < maxOf(5, (end - start) / 5)) continue
+            Arrays.sort(luminanceScratch, 0, count)
+            // Favor the brighter background over text, table fill and dark foreground occluders.
+            val floor = luminanceScratch[count * 3 / 5] - 6f
+            profiles[strip][2][line] = luminanceScratch[count * 3 / 4]
+            var brightCount = 0
+            for (sample in 0 until count) {
+                val i = acceptedPixels[sample]
+                if (y[i] < floor) continue
+                blueScratch[brightCount] = blue[i]
+                redScratch[brightCount++] = red[i]
+            }
+            Arrays.sort(blueScratch, 0, brightCount)
+            Arrays.sort(redScratch, 0, brightCount)
+            profiles[strip][0][line] = blueScratch[brightCount / 2]
+            profiles[strip][1][line] = redScratch[brightCount / 2]
         }
-        if (count < maxOf(5, (end - start) / 5)) continue
-        Arrays.sort(luminanceScratch, 0, count)
-        // Favor the brighter background over text, table fill and dark foreground occluders.
-        val floor = luminanceScratch[count * 3 / 5] - 6f
-        profiles[strip][2][line] = luminanceScratch[count * 3 / 4]
-        var brightCount = 0
-        for (sample in 0 until count) {
-            val i = acceptedPixels[sample]
-            if (y[i] < floor) continue
-            blueScratch[brightCount] = blue[i]
-            redScratch[brightCount++] = red[i]
-        }
-        Arrays.sort(blueScratch, 0, brightCount)
-        Arrays.sort(redScratch, 0, brightCount)
-        profiles[strip][0][line] = blueScratch[brightCount / 2]
-        profiles[strip][1][line] = redScratch[brightCount / 2]
     }
     val valid = BooleanArray(alongCount) { line -> profiles.count { it[0][line].isFinite() } >= 3 }
     if (valid.count { it } < alongCount / 3) return null
@@ -135,7 +155,7 @@ private fun AnalysisImage.bandCandidate(
     val strongest = merged[strongestChannel]
     if (strongest.max() < 2f || strongest.min() > -2f) return null
     var abrupt = false
-    if (columns) {
+    if (columns && !paired) {
         // Check the unsmoothed profile so a real column boundary cannot become a soft wave in the fit.
         val rawStrips = profiles.map { it[strongestChannel] }
         val raw = FloatArray(alongCount) { line -> consensus(rawStrips, line, 4, Float.NaN) }
@@ -204,7 +224,7 @@ private fun AnalysisImage.bandCandidate(
         // Confirm any brightness correction against the same color wave in several strips.
         val lumaCorrelation = correlation(strongest, merged[2], valid)
         val sign = if (lumaCorrelation > 0f) 1f else -1f
-        val luma = if (abs(lumaCorrelation) > .58f && traces.count { strip ->
+        val luma = if (!paired && abs(lumaCorrelation) > .58f && traces.count { strip ->
                 sign * correlation(strip[strongestChannel], strip[2], valid) > .48f
             } >= 4) {
             val amount = (lumaCorrelation * rms(merged[2], valid) / rms(strongest, valid)).coerceIn(-.6f, .6f)
@@ -212,6 +232,84 @@ private fun AnalysisImage.bandCandidate(
         } else null
         ColorBandCorrection(correctionPlane(0, 43f), correctionPlane(1, 37f), luma, columns, features, decision)
     }
+}
+
+/** Adjacent medians can sample different cells of a table. Instead difference
+ * pixels on the same scan line before pooling. Integrate each strip separately
+ * so the usual cross-strip votes and trained policy can still veto the result. */
+private fun AnalysisImage.pairedColumns(
+    surface: BooleanArray, profiles: Array<Array<FloatArray>>, boundaries: IntArray, maxDrift: Float,
+): Boolean {
+    val blueStep = FloatArray(width)
+    val redStep = FloatArray(width)
+    val support = IntArray(width)
+    for (strip in profiles.indices) {
+        val start = boundaries[strip]
+        val end = boundaries[strip + 1]
+        val profile = profiles[strip]
+        var b = 0f
+        var r = 0f
+        var light = 0f
+        for (x in 1 until width) {
+            var db = 0f
+            var dr = 0f
+            var dy = 0f
+            var count = 0
+            for (row in start until end) {
+                val i = row * width + x
+                if (!surface[i] || !surface[i - 1]) continue
+                val yStep = y[i] - y[i - 1]
+                val bStep = blue[i] - blue[i - 1]
+                val rStep = red[i] - red[i - 1]
+                // Reject text edges and abrupt cell boundaries before accumulation.
+                if (abs(yStep) > 10f || abs(bStep) > 9f || abs(rStep) > 9f) continue
+                if (maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > CHROMA_LIMIT) continue
+                db += bStep
+                dr += rStep
+                dy += yStep
+                count++
+            }
+            if (count < maxOf(5, (end - start) / 4)) continue
+            db /= count
+            dr /= count
+            b += db
+            r += dr
+            light += dy / count
+            profile[0][x] = b
+            profile[1][x] = r
+            profile[2][x] = light
+            blueStep[x] += db
+            redStep[x] += dr
+            support[x]++
+        }
+    }
+    // Pool neighbouring steps to reduce quantization noise. A monotone tint
+    // has little cancellation between net displacement and total path length.
+    val span = maxOf(3, width / 25)
+    var b = 0f
+    var r = 0f
+    var netB = 0f
+    var netR = 0f
+    var length = 0f
+    for (i in 1 until width) {
+        if (support[i] >= 3) {
+            blueStep[i] /= support[i].toFloat()
+            redStep[i] /= support[i].toFloat()
+        } else {
+            blueStep[i] = 0f
+            redStep[i] = 0f
+        }
+        b += blueStep[i]
+        r += redStep[i]
+        if (i >= span) {
+            b -= blueStep[i - span]
+            r -= redStep[i - span]
+        }
+        netB += b
+        netR += r
+        length += sqrt(b * b + r * r)
+    }
+    return length > .75f * width && sqrt(netB * netB + netR * netR) < maxDrift * length
 }
 
 /** Integrating the median in-strip difference avoids accumulating a slide's

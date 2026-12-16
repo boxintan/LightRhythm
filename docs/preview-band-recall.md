@@ -2,7 +2,29 @@
 
 分支 `feature/preview-band-recall` 从 `feature/preview-band-net` 的 [b1530a7](https://github.com/boxintan/LightRhythm/commit/b1530a755b29261958a8f9d15262b52c080f0caa) 建立。本轮只优化实验版实时预览的彩带候选。原模型权重、训练输入生成规则、拍后修复和普通版的判定规则保持原样。旧模型和移动强彩带流程见[上轮交接](preview-band-model.md)。
 
-## 先复现
+## 第二轮交接 · 相邻像素复查方向
+
+以下对比以同一分支的 [7d23a2c](https://github.com/boxintan/LightRhythm/commit/7d23a2c916cd1e13d9bd6d28a6fb27269e73c3cd) 为起点。后文的第一轮结果仍保留供排查。
+
+相邻列的色差中位数可能分别来自表格的不同单元格。现在 `RowBandRestoration.kt` 的 `pairedColumns` 先在同一行配对相邻像素，排除文字、色块突变和高饱和样本，再分区累积色差变化。用一段距离内的色差往返变化排除单向渐变，交给已有的分区一致性检查和模型复核。已有行候选处在模型保留原增益的中间区间时，需要更强的列证据才能换轴。补充候选只校正色差。已有明确彩带且没有独立摩尔纹证据时，`MoireRestoration.kt` 不再把长段平坦底色两侧的孤立变化连成一次振荡。
+
+| 种子范围 | 有彩带 | 无候选 | 错轴 | 正确方向 | B 色差 RMS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10000–11999 目标组 | 1018 | 0 → 0 | 19 → 0 | 999 → 1018 | 8.2868 → 8.1637 |
+| 8500–9999 旧组 | 757 | 2 → 1 | 11 → 1 | 744 → 755 | 8.2204 → 8.1757 |
+| 20000–23999 第一轮保留组 | 2003 | 5 → 0 | 34 → 2 | 1964 → 2001 | 8.5749 → 8.4237 |
+| 30000–35999 诊断组 | 3038 | 12 → 9 | 48 → 4 | 2978 → 3025 | 8.2657 → 8.1449 |
+| 41000–46999 第二轮保留组 | 3026 | 15 → 10 | 48 → 2 | 2963 → 3014 | 8.4244 → 8.3079 |
+
+每组按相同种子配对。五组的无彩带 B 色差逐张不变，原有误改仍在。目标组虽然方向全部正确，只有 1003 个场景比输入色差更低，其中模型增益是否优于单位增益需单独看。全组 B 比同版 A 差的有 127 个。第二轮保留组有 2941 个比输入好，上一版为 2890 个。合成集共用生成器，不代表未知教室的实际准确率。
+
+两段真实录屏沿用下文裁剪方法，正增益列候选分别为 121/258 和 163/311，较第一轮净增 1 帧。20 张照片和之前选出的 11 张录屏截图单帧回放结果不变。尚未验证真机帧率、发热和跨教室效果。
+
+普通版 JVM 327 项通过，实验版 320 项通过、7 项更新测试跳过，均无失败。实验版 APK 和 Android 测试 APK 构建通过，lint 0 错误、25 警告。新增回归覆盖渐变底色、斜向色块和单向偏色叠加行彩带。
+
+**后续优先检查**  第二轮保留组 41051、45081 两例仍错向，41101、41369、41443、42539、42753、43512、43802、43877、45236、46036 仍无候选。先区分原始信号弱、方向被抢占和摩尔纹分流，再按 `b_mse` 与 `input_mse` 验证是否实际获益。请另留新种子作下一轮测试，避免按编号处理。
+
+## 复现命令
 
 从仓库根目录运行以下命令。Windows 使用 Android Studio 自带的 JBR、Android SDK 37 和 Python 3.10+。先指定 `JAVA_HOME` 和 `ANDROID_HOME`。审计只使用 Kotlin 和 Python 标准库，不需要训练、私有素材或密钥。
 
@@ -14,6 +36,8 @@ git pull --ff-only origin feature/preview-band-recall
 python tools/preview-band/run.py audit --start 10000 --end 12000 --compare
 python tools/preview-band/run.py audit --start 8500 --end 10000 --compare
 python tools/preview-band/run.py audit --start 20000 --end 24000 --compare
+python tools/preview-band/run.py audit --start 30000 --end 36000 --compare
+python tools/preview-band/run.py audit --start 41000 --end 47000 --compare
 .\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat -PbandModelLab=true :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
 ```
@@ -22,7 +46,9 @@ python tools/preview-band/run.py audit --start 20000 --end 24000 --compare
 
 安装 `app/build/outputs/apk/debug/app-debug.apk` 后打开「光律彩带实验版」的「实时修复」。普通构建不启用本次改动。实验包 A 和 B 在普通路径共享选轴后的候选图，A 使用单位增益，B 使用模型增益。移动强彩带补充路径仍只在 B 显示校正。**对比新旧检测应使用两次构建或上述配对审计**，只切 A/B 不能隔离选轴变化。
 
-## 137 个漏检来自哪里
+要复现第二轮表格，分别在 `7d23a2c` 与当前提交运行上面的命令，保留两份 `audit-*.tsv` 按种子配对。单次 `--compare` 的基线始终为原行优先逻辑，不能直接当作第一轮提交。
+
+## 第一轮记录 · 137 个漏检来自哪里
 
 `no_candidate` 表示单帧 `analyzeRestoration` 最终没有返回彩带校正图，也包含分配给摩尔纹的情况。它与界面上独立的颜色状态、自动选区和多帧强彩带跟踪的统计口径不同。
 
@@ -52,7 +78,7 @@ python tools/preview-band/run.py audit --start 20000 --end 24000 --compare
 - 普通构建 JVM 测试 324 项通过。实验构建 317 项通过、7 项更新相关用例跳过、0 失败。实验版 APK、Android 测试 APK 构建通过，lint 为 0 错误、25 警告。新增用例覆盖表头、弱彩带、色块、遮挡、摩尔纹和移动强彩带跟踪。未在设备运行本轮 Android 测试。
 - 本机 JVM 粗测 `PreviewRestoration.estimate`，种子 12000–12127 预热 3 轮后计时 4 轮，每版各测两次。旧版中位耗时 2.76–2.81 ms，新版 3.14–3.21 ms。旧版 P95 为 4.67–4.99 ms，新版 5.02–5.36 ms。未计相机、完整帧缩放、时序跟踪和绘制，仍需在手机测量。
 
-## 下一位队友可接着做
+## 第一轮遗留项（已由第二轮继续处理）
 
 1. 优先按 `candidate != truth` 查目标组剩余 19 个错向场景。可从渐变 10965、表格 10306、分区 11752 开始。核对两个方向的置信度和原始色差图，避免按编号写规则。可用 `python tools/preview-band/run.py audit --start 10965 --end 10966 --compare` 单独复现。
 2. 保留组还有 20262、20960、21004、22690、23168 五个缺失。旧组的 8906 仍缺失，9324 从错误方向且增益为零变为无彩带候选。后续使用这些案例调参时另留新的测试区间，所有合成组都使用同一生成器。
