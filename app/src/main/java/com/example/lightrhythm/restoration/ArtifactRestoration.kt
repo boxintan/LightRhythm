@@ -146,12 +146,20 @@ internal fun analyzeRestoration(
     val luma = if ((planes || mode == RestorationMode.LUMA_BANDS) && allowLuma) {
         image.lumaBands(lumaAcrossColumns, requireTextureDiversity = planes)
     } else null
+    var confirmedBand: ColorBandCorrection? = null
     val moire = if (surface != null && (mode == RestorationMode.MOIRE || (planes && luma == null))) {
+        val verify = if (recoverPreviewBands && !moireEvidence && bandColor != null) {
+            {
+                confirmedBand = image.confirmPreviewBand(surface, bandColor)
+                confirmedBand != null
+            }
+        } else null
         image.moire(surface, requireEvidence = mode != RestorationMode.MOIRE, likely = moireEvidence,
             bandColumns = bandColor?.columns, rejectColorEdges = recoverPreviewBands && !moireEvidence &&
-                (bandColor?.decision?.probability ?: 0f) >= STRONG_BAND_CONFIDENCE)
+                (bandColor?.decision?.probability ?: 0f) >= STRONG_BAND_CONFIDENCE,
+            verifyBand = verify)
     } else null
-    val color = bandColor.takeIf { moire == null }
+    val color = (confirmedBand ?: bandColor).takeIf { moire == null }
     val modes = buildList {
         if (color != null) add(RestorationMode.COLOR_BANDS)
         if (luma != null) add(RestorationMode.LUMA_BANDS)

@@ -18,13 +18,13 @@ internal data class LumaCorrection(val gains: FloatArray, val columns: Boolean, 
 
 private const val STRIPS = 5
 private const val CHROMA_LIMIT = 69f
-private const val MIN_BAND_CONFIDENCE = .55f
+internal const val MIN_BAND_CONFIDENCE = .55f
 private const val MIN_CHROMA_RMS = 2.4f
 internal const val STRONG_BAND_CONFIDENCE = .90f
 
 // Keep only the short profiles until the axis is settled. A rejected axis must
 // not allocate two full-size correction planes on the camera worker.
-private class BandCandidate(val confidence: Float, val build: () -> ColorBandCorrection)
+private class BandCandidate(val confidence: Float, val drift: Float = 0f, val build: () -> ColorBandCorrection)
 
 /** A slide header can pass the row filter before a perpendicular band is even tested.
  * Check the second axis before running the direction-sensitive moire test. */
@@ -35,16 +35,28 @@ internal fun AnalysisImage.previewBands(surface: BooleanArray): ColorBandCorrect
         val cols = bandCandidate(surface, columns = true, recover = true)
         if (cols != null && (rows == null || cols.confidence >= STRONG_BAND_CONFIDENCE)) return cols.build()
     }
-    // Recheck the axis disadvantaged by the row-first search. Replacing a
-    // credible row candidate requires a clearer reversal and a strong score.
-    // BandPolicy retains unit gain throughout its neutral 0.45–0.55 zone.
-    // A borderline secondary score must not displace an active neutral map.
-    val rejectedRows = rows != null && rows.confidence < .45f
-    val limit = if (rows != null && !rejectedRows) .30f else .50f
-    val alternate = bandCandidate(surface, columns = true, recover = true, pairedDriftLimit = limit)
-    val minimum = if (rejectedRows) MIN_BAND_CONFIDENCE else STRONG_BAND_CONFIDENCE
-    if (alternate != null && alternate.confidence >= minimum) return alternate.build()
+    // A header can score highly on medians but vanish on matched pairs.
+    // Keep an active row map if the same evidence supports it on both axes.
+    val alternate = bandCandidate(surface, columns = true, recover = true, paired = true)
+    val activeRows = rows != null && rows.confidence >= .45f
+    val minimum = if (rows != null && !activeRows) MIN_BAND_CONFIDENCE else STRONG_BAND_CONFIDENCE
+    if (alternate != null && alternate.confidence >= minimum) {
+        if (!activeRows || alternate.drift < .30f) return alternate.build()
+        val matched = bandCandidate(surface, columns = false, recover = true, paired = true)
+        if (matched == null) return alternate.build()
+    }
     return rows?.build?.invoke()
+}
+
+/** Only resolve a disputed map. Running matched rows on every slide can
+ * turn weak table shading into a correction even without a moire conflict. */
+internal fun AnalysisImage.confirmPreviewBand(
+    surface: BooleanArray, current: ColorBandCorrection,
+): ColorBandCorrection? {
+    val matched = bandCandidate(surface, current.columns, recover = true, paired = true) ?: return null
+    val score = current.decision?.probability ?: return null
+    if (score >= MIN_BAND_CONFIDENCE && matched.confidence >= MIN_BAND_CONFIDENCE) return current
+    return if (matched.confidence >= STRONG_BAND_CONFIDENCE) matched.build() else null
 }
 
 internal fun AnalysisImage.colorBands(
@@ -55,10 +67,9 @@ internal fun AnalysisImage.colorBands(
 private fun AnalysisImage.bandCandidate(
     surface: BooleanArray, columns: Boolean, collectFeatures: Boolean = false, vivid: Boolean = false,
     recover: Boolean = false,
-    pairedDriftLimit: Float? = null,
+    paired: Boolean = false,
 ): BandCandidate? {
     if (surface.count { it } < y.size / 8) return null
-    val paired = pairedDriftLimit != null
     val alongCount = if (columns) width else height
     val acrossCount = if (columns) height else width
     val alongStride = if (columns) 1 else width
@@ -72,9 +83,10 @@ private fun AnalysisImage.bandCandidate(
     val maxAcross = supported.indexOfLast { it >= alongCount / 8 } + 1
     val profiles = Array(STRIPS) { Array(3) { FloatArray(alongCount) { Float.NaN } } }
     val boundaries = IntArray(STRIPS + 1) { minAcross + (maxAcross - minAcross) * it / STRIPS }
-    if (pairedDriftLimit != null) {
-        require(columns && recover)
-        if (!pairedColumns(surface, profiles, boundaries, pairedDriftLimit)) return null
+    var drift = 0f
+    if (paired) {
+        drift = pairedDrift(surface, profiles, boundaries, alongStride, acrossStride)
+        if (drift >= .50f) return null
     } else {
         val chromaLimit = if (vivid) 175f else CHROMA_LIMIT
         val blueScratch = FloatArray(acrossCount)
@@ -192,7 +204,7 @@ private fun AnalysisImage.bandCandidate(
             ColorBandCorrection(plane(b, 43f), plane(r, 37f), null, true, features, decision)
         }
     }
-    return BandCandidate(confidence) {
+    return BandCandidate(confidence, drift) {
         val stripWidth = (maxAcross - minAcross).toFloat() / STRIPS
         val positions = FloatArray(acrossCount) { ((it + .5f - minAcross) / stripWidth - .5f).coerceIn(0f, STRIPS - 1f) }
         val leftNodes = IntArray(acrossCount) { positions[it].toInt() }
@@ -237,12 +249,14 @@ private fun AnalysisImage.bandCandidate(
 /** Adjacent medians can sample different cells of a table. Instead difference
  * pixels on the same scan line before pooling. Integrate each strip separately
  * so the usual cross-strip votes and trained policy can still veto the result. */
-private fun AnalysisImage.pairedColumns(
-    surface: BooleanArray, profiles: Array<Array<FloatArray>>, boundaries: IntArray, maxDrift: Float,
-): Boolean {
-    val blueStep = FloatArray(width)
-    val redStep = FloatArray(width)
-    val support = IntArray(width)
+private fun AnalysisImage.pairedDrift(
+    surface: BooleanArray, profiles: Array<Array<FloatArray>>, boundaries: IntArray,
+    alongStride: Int, acrossStride: Int,
+): Float {
+    val size = profiles[0][0].size
+    val blueStep = FloatArray(size)
+    val redStep = FloatArray(size)
+    val support = IntArray(size)
     for (strip in profiles.indices) {
         val start = boundaries[strip]
         val end = boundaries[strip + 1]
@@ -250,17 +264,18 @@ private fun AnalysisImage.pairedColumns(
         var b = 0f
         var r = 0f
         var light = 0f
-        for (x in 1 until width) {
+        for (x in 1 until size) {
             var db = 0f
             var dr = 0f
             var dy = 0f
             var count = 0
-            for (row in start until end) {
-                val i = row * width + x
-                if (!surface[i] || !surface[i - 1]) continue
-                val yStep = y[i] - y[i - 1]
-                val bStep = blue[i] - blue[i - 1]
-                val rStep = red[i] - red[i - 1]
+            for (across in start until end) {
+                val i = across * acrossStride + x * alongStride
+                val prior = i - alongStride
+                if (!surface[i] || !surface[prior]) continue
+                val yStep = y[i] - y[prior]
+                val bStep = blue[i] - blue[prior]
+                val rStep = red[i] - red[prior]
                 // Reject text edges and abrupt cell boundaries before accumulation.
                 if (abs(yStep) > 10f || abs(bStep) > 9f || abs(rStep) > 9f) continue
                 if (maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > CHROMA_LIMIT) continue
@@ -285,13 +300,13 @@ private fun AnalysisImage.pairedColumns(
     }
     // Pool neighbouring steps to reduce quantization noise. A monotone tint
     // has little cancellation between net displacement and total path length.
-    val span = maxOf(3, width / 25)
+    val span = maxOf(3, size / 25)
     var b = 0f
     var r = 0f
     var netB = 0f
     var netR = 0f
     var length = 0f
-    for (i in 1 until width) {
+    for (i in 1 until size) {
         if (support[i] >= 3) {
             blueStep[i] /= support[i].toFloat()
             redStep[i] /= support[i].toFloat()
@@ -309,7 +324,7 @@ private fun AnalysisImage.pairedColumns(
         netR += r
         length += sqrt(b * b + r * r)
     }
-    return length > .75f * width && sqrt(netB * netB + netR * netR) < maxDrift * length
+    return if (length > .75f * size) sqrt(netB * netB + netR * netR) / length else 1f
 }
 
 /** Integrating the median in-strip difference avoids accumulating a slide's

@@ -11,6 +11,7 @@ internal data class MoireCorrection(
 internal fun AnalysisImage.moire(
     surface: BooleanArray, requireEvidence: Boolean, likely: Boolean, bandColumns: Boolean?,
     rejectColorEdges: Boolean = false,
+    verifyBand: (() -> Boolean)? = null,
 ): MoireCorrection? {
     if (surface.count { it } < y.size / 9) return null
     val radius = (maxOf(width, height) / 14).coerceAtLeast(5)
@@ -36,6 +37,11 @@ internal fun AnalysisImage.moire(
     val active = activity.indices.count { surface[it] && activity[it] > 3.6f }
     if (requireEvidence && (active < y.size / 24 ||
             !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, bandColumns, rejectColorEdges))) return null
+    // Only revisit collisions. Preserve the usual moire verdict unless a
+    // second band measurement agrees and the fringe train is fragmented.
+    if (verifyBand != null &&
+        !hasAlternatingChroma(blueLow, redLow, surface, 5, bandColumns, true, contiguous = true) &&
+        verifyBand()) return null
     if (active == 0 && activity.max() < 1.8f) return null
     val smallLuma = boxMean(y, 2)
     val edge = FloatArray(y.size) { abs(y[it] - smallLuma[it]) }
@@ -101,6 +107,7 @@ private fun AnalysisImage.hasAlternatingChroma(
     blueLow: FloatArray, redLow: FloatArray, surface: BooleanArray, minChanges: Int,
     bandColumns: Boolean?,
     rejectColorEdges: Boolean,
+    contiguous: Boolean = false,
 ): Boolean {
     var votes = 0
     val step = maxOf(1, maxOf(width, height) / 160)
@@ -114,9 +121,11 @@ private fun AnalysisImage.hasAlternatingChroma(
             var stable = 0
             var pending = 0
             var lastSignal = 0
+            var lastChroma = 0f
             for (i in 0 until length step step) {
                 val index = if (columns) i * width + line else line * width + i
                 if (!surface[index]) {
+                    if (contiguous) changes = 0
                     before = 0
                     stable = 0
                     pending = 0
@@ -126,6 +135,7 @@ private fun AnalysisImage.hasAlternatingChroma(
                 // residuals. Keep steep but continuous high-frequency waves.
                 if (rejectColorEdges && i >= 2 * step && i + step < length &&
                     isChromaStep(index, if (columns) step * width else step)) {
+                    if (contiguous) changes = 0
                     before = 0
                     stable = 0
                     pending = 0
@@ -137,6 +147,7 @@ private fun AnalysisImage.hasAlternatingChroma(
                 if (sign == 0) continue
                 // Do not join isolated colour residuals across flat table cells.
                 if (rejectColorEdges && i - lastSignal > maxOf(5, length / 16)) {
+                    if (contiguous) changes = 0
                     before = 0
                     stable = 0
                     pending = 0
@@ -145,7 +156,17 @@ private fun AnalysisImage.hasAlternatingChroma(
                 stable = if (sign == pending) stable + 1 else 1
                 pending = sign
                 if (stable == 2) {
-                    if (before != 0 && sign != before) changes++
+                    val chroma = blue[index] - red[index]
+                    if (before != 0 && sign != before) {
+                        // A filter residual can oscillate over a nearly flat
+                        // source. Confirm the reversal in the original B-R too.
+                        if (contiguous && sign * (chroma - lastChroma) < 4f) changes = 0
+                        else changes++
+                    }
+                    lastChroma = chroma
+                    // A qualifying local run still counts if the line later
+                    // crosses ink. Disjoint short runs cannot pool their votes.
+                    if (changes >= minChanges) break
                     before = sign
                 }
             }

@@ -111,6 +111,34 @@ class PreviewBandRecallTest {
         assertTrue(preview(pixels, moire = true)?.moire == true)
     }
 
+    @Test fun separatedShortRunsDoNotFormOneLongFringeTrain() {
+        for (period in listOf(10.0, 14.0, 18.0, 22.0)) {
+            val pixels = scene { x, y ->
+                val ripple = if (x % 53 in 10..30) wave(x + y * y / 310, period, 14) else 0
+                wave(y, 83.0, 20) + ripple
+            }
+            // Thin rules leave the slide connected at the top and bottom.
+            for (y in 4 until height - 4) for (x in 40 until width step 53) {
+                pixels[y * width + x] = 0xff202020.toInt()
+            }
+            val result = requireNotNull(preview(pixels))
+            assertFalse(result.moire)
+            assertTrue(result.bandDecision?.columns == false)
+        }
+    }
+
+    @Test fun aContinuousLocalFringeTrainStillWinsWithoutExternalEvidence() {
+        for (period in listOf(10.0, 14.0, 18.0, 22.0)) {
+            val pixels = scene { x, y ->
+                val ripple = if (x in 55..184) wave(x + y * y / 310, period, 14) else 0
+                wave(y, 83.0, 20) + ripple
+            }
+            val result = requireNotNull(preview(pixels))
+            assertTrue(result.moire)
+            assertNull(result.bandDecision)
+        }
+    }
+
     @Test fun steepCurvedFringesStillWinOverABroadBand() {
         for (period in listOf(7.0, 12.0, 18.0)) {
             val pixels = scene { x, y -> wave(y, 86.0, 18) + wave(x + y * y / 300, period, 16) }

@@ -2,6 +2,21 @@
 
 分支 `feature/preview-band-recall` 从 `feature/preview-band-net` 的 [b1530a7](https://github.com/boxintan/LightRhythm/commit/b1530a755b29261958a8f9d15262b52c080f0caa) 建立。本轮只优化实验版实时预览的彩带候选。原模型权重、训练输入生成规则、拍后修复和普通版的判定规则保持原样。旧模型和移动强彩带流程见[上轮交接](preview-band-model.md)。
 
+## 第三轮交接 · 彩带与摩尔纹的判定冲突
+
+对照提交为 [4466f4f](https://github.com/boxintan/LightRhythm/commit/4466f4f71688fa036206bc1cda4e77a922a68dc4)。实验版的彩带和摩尔纹判断冲突时，先检查色差反转是否连续、原始蓝红差是否同步变化。若只有分散的短片段，再用同位置的相邻像素复查彩带。行和列都能复查。独立摩尔纹证据、连续的局部弯曲细纹仍优先。避免直接对所有弱行候选启用补偿，测试中这种做法会误改表格底色。
+
+| 种子范围 | 有彩带 | 无候选 | 错轴 | 正确方向 | B 色差 RMS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 41000–46999 本轮诊断组 | 3026 | 10 → 3 | 2 → 1 | 3014 → 3022 | 8.3079 → 8.2770 |
+| 51000–56999 新保留组 | 2969 | 5 → 2 | 2 → 2 | 2962 → 2965 | 8.2891 → 8.2861 |
+
+目标组 1018 个方向仍全部正确。六组无彩带场景的 B 色差逐张不变。新保留组 2965 个方向正确，其中全组有 2902 个色差低于输入。20 张照片、11 张已选截图和两段录屏共 569 个采样帧的回放结果与上轮一致。尚无新增真机证据。请按下文命令分别在对照提交与当前提交运行审计，比较两份 `audit-*.tsv`。
+
+**待查**  诊断组 41369、43512 仍无初始候选，42753 仍分给摩尔纹，41051 仍错向。新保留组 53965、53999 两个表格无候选，51378、54550 错向。优先对照 `previewBands` 和 `PreviewRestoration.estimate` 的输出，并保留隔断短纹、局部连续细纹两项回归。不要直接取消摩尔纹保护。
+
+普通版 JVM 测试 329 项通过。实验版 322 项通过，7 项更新用例跳过。实验 APK 与 Android 测试 APK 构建成功，lint 0 错误、25 警告。未运行设备测试。
+
 ## 第二轮交接 · 相邻像素复查方向
 
 以下对比以同一分支的 [7d23a2c](https://github.com/boxintan/LightRhythm/commit/7d23a2c916cd1e13d9bd6d28a6fb27269e73c3cd) 为起点。后文的第一轮结果仍保留供排查。
@@ -44,6 +59,7 @@ python tools/preview-band/run.py audit --start 8500 --end 10000 --compare
 python tools/preview-band/run.py audit --start 20000 --end 24000 --compare
 python tools/preview-band/run.py audit --start 30000 --end 36000 --compare
 python tools/preview-band/run.py audit --start 41000 --end 47000 --compare
+python tools/preview-band/run.py audit --start 51000 --end 57000 --compare
 .\gradlew.bat :app:testDebugUnitTest
 .\gradlew.bat -PbandModelLab=true :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
 ```
