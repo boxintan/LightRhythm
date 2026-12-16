@@ -10,6 +10,7 @@ internal data class MoireCorrection(
 /** Guided chroma reconstruction with luma correction limited to color-correlated waves. */
 internal fun AnalysisImage.moire(
     surface: BooleanArray, requireEvidence: Boolean, likely: Boolean, bandColumns: Boolean?,
+    rejectColorEdges: Boolean = false,
 ): MoireCorrection? {
     if (surface.count { it } < y.size / 9) return null
     val radius = (maxOf(width, height) / 14).coerceAtLeast(5)
@@ -34,7 +35,7 @@ internal fun AnalysisImage.moire(
     }, maxOf(2, radius / 3))
     val active = activity.indices.count { surface[it] && activity[it] > 3.6f }
     if (requireEvidence && (active < y.size / 24 ||
-            !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, bandColumns))) return null
+            !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, bandColumns, rejectColorEdges))) return null
     if (active == 0 && activity.max() < 1.8f) return null
     val smallLuma = boxMean(y, 2)
     val edge = FloatArray(y.size) { abs(y[it] - smallLuma[it]) }
@@ -99,6 +100,7 @@ private fun AnalysisImage.moireLuma(
 private fun AnalysisImage.hasAlternatingChroma(
     blueLow: FloatArray, redLow: FloatArray, surface: BooleanArray, minChanges: Int,
     bandColumns: Boolean?,
+    rejectColorEdges: Boolean,
 ): Boolean {
     var votes = 0
     val step = maxOf(1, maxOf(width, height) / 160)
@@ -119,6 +121,14 @@ private fun AnalysisImage.hasAlternatingChroma(
                     pending = 0
                     continue
                 }
+                // Isolated slide boundaries generate a pair of opposite filter
+                // residuals. Keep steep but continuous high-frequency waves.
+                if (rejectColorEdges && i >= 2 * step && i + step < length &&
+                    isChromaStep(index, if (columns) step * width else step)) {
+                    before = 0
+                    stable = 0
+                    pending = 0
+                }
                 val db = blue[index] - blueLow[index]
                 val dr = red[index] - redLow[index]
                 val difference = db - dr
@@ -135,4 +145,13 @@ private fun AnalysisImage.hasAlternatingChroma(
         }
     }
     return votes >= 3
+}
+
+private fun AnalysisImage.isChromaStep(i: Int, stride: Int): Boolean {
+    fun chroma(k: Int) = blue[k] - red[k]
+    val jump = abs(chroma(i) - chroma(i - stride))
+    if (jump <= 12f) return false
+    val left = abs(chroma(i - stride) - chroma(i - 2 * stride))
+    val right = abs(chroma(i + stride) - chroma(i))
+    return jump > 2f * maxOf(left, right)
 }

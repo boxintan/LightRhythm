@@ -35,12 +35,13 @@ def compile_lab():
     return os.pathsep.join((str(jar), str(stdlib)))
 
 
-def audit_policy(java, start, end):
+def audit_policy(java, start, end, baseline=False):
     """Score the app's Kotlin policy without retraining or loading Python weights."""
-    report = OUT / f"audit-{start}-{end}.tsv"
+    mode = "baseline" if baseline else "audit"
+    report = OUT / f"{mode}-{start}-{end}.tsv"
     with report.open("wb") as output:
         subprocess.run([*java, "com.example.lightrhythm.restoration.MakeExamplesKt",
-                        "--audit", str(start), str(end)], stdout=output, check=True)
+                        f"--{mode}", str(start), str(end)], stdout=output, check=True)
     with report.open(encoding="utf-8") as source:
         rows = list(csv.DictReader(source, delimiter="\t"))
     print("Per-scene report:", report)
@@ -51,6 +52,34 @@ def audit_policy(java, start, end):
         rms = [round(sqrt(sum(float(row[key]) for row in group) / len(group)), 4)
                for key in ("input_mse", "a_mse", "b_mse")]
         print(label, len(group), "RMS input/A/B", rms, dict(Counter(row["result"] for row in group)))
+        if label == "banded":
+            # The existing result column compares gains, so it can hide wrong-axis candidates.
+            correct = sum(r["candidate"] == r["truth"] for r in group)
+            missing = sum(r["candidate"] == "-" for r in group)
+            print("correct axis / wrong axis / missing:", correct, len(group) - correct - missing, missing)
+    return rows
+
+
+def compare_candidates(before, after):
+    """Compare the two B outputs: the unit-gain A maps can also change with the axis."""
+    counts = Counter()
+    for old, new in zip(before, after, strict=True):
+        if any(old[key] != new[key] for key in ("seed", "kind", "truth", "input_mse")):
+            raise ValueError("Mismatched audit scenes")
+        previous, current = float(old["b_mse"]), float(new["b_mse"])
+        if old["truth"] == "clean":
+            counts["clean changed"] += current != previous
+            continue
+        if old["candidate"] == "-":
+            counts["original misses"] += 1
+            if new["candidate"] == new["truth"]:
+                counts["recovered on correct axis"] += 1
+                counts["recovered with lower error than input"] += current < float(new["input_mse"])
+        else:
+            counts["new misses"] += new["candidate"] == "-"
+        counts["lower B error"] += current < previous
+        counts["higher B error"] += current > previous
+    print("Paired comparison:", dict(counts))
 
 
 def main():
@@ -61,6 +90,7 @@ def main():
     audit = commands.add_parser("audit", help="Replay synthetic seeds with the committed Kotlin policy")
     audit.add_argument("--start", type=int, default=8500, help="First seed (inclusive)")
     audit.add_argument("--end", type=int, default=10000, help="Last seed (exclusive)")
+    audit.add_argument("--compare", action="store_true", help="Also replay the row-first baseline on the same scenes")
     for name in ("replay", "vivid"):
         replay = commands.add_parser(name, help="Evaluate committed Kotlin weights on local frames")
         replay.add_argument("images", type=Path, nargs="+")
@@ -71,7 +101,11 @@ def main():
     java = [JAVA, "-Xmx1200m", "-Djava.awt.headless=true", "-cp", compile_lab()]
     package = "com.example.lightrhythm.restoration."
     if args.action == "audit":
-        audit_policy(java, args.start, args.end)
+        if args.compare:
+            before = audit_policy(java, args.start, args.end, baseline=True)
+        after = audit_policy(java, args.start, args.end)
+        if args.compare:
+            compare_candidates(before, after)
         return
     if args.action in ("replay", "vivid"):
         main_class = "ReplayVividKt" if args.action == "vivid" else "ReplayPreviewKt"

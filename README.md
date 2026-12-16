@@ -3,6 +3,8 @@ Android-based LED flicker banding detection and photo restoration
 
 ## 端侧 AI 彩带实验版
 
+本分支的彩带候选改进、137 个漏检的复现命令与剩余问题见[实时预览彩带检测交接](docs/preview-band-recall.md)。实验版 A/B 共用新选轴结果，切换时比较修复强度。
+
 运行 `./gradlew -PbandModelLab=true :app:assembleDebug` 可构建独立实验包。在实时取景中切换 A 原算法和 B AI 辅助。普通构建维持原有行为。代码入口、训练复现、效果数据与待测事项见 [交接说明](docs/preview-band-model.md)。
 
 ## 实时明暗条纹与宽幅色带检测（开发模块）

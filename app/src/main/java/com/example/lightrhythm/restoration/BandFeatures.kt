@@ -5,6 +5,8 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 
+internal const val BAND_JUMP_RATIO = 6 // Largest raw chroma step divided by RMS amplitude.
+
 /**
  * Shape of the candidate across the sensor scan, sampled from the detector's existing
  * five strips. Use unsmoothed steps too: a coloured table header can look like a wave

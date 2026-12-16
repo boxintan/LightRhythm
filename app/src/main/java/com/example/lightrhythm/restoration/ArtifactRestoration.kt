@@ -133,12 +133,14 @@ internal fun analyzeRestoration(
     region: ((Float, Float) -> Float)?, allowLuma: Boolean, moireEvidence: Boolean,
     analysisLimit: Int, lumaAcrossColumns: Boolean, colorAcrossColumns: Boolean,
     collectBandFeatures: Boolean = false,
+    recoverPreviewBands: Boolean = false,
 ): RestorationPlan? {
     val image = AnalysisImage.create(pixels, width, height, analysisLimit, region)
     val planes = mode == RestorationMode.AUTO
     val surface = if (image.hasChroma && mode != RestorationMode.LUMA_BANDS) image.surface() else null
     val bandColor = if (surface != null && (planes || mode == RestorationMode.COLOR_BANDS)) {
-        image.colorBands(surface, columns = false, collectFeatures = collectBandFeatures) ?:
+        if (recoverPreviewBands && colorAcrossColumns) image.previewBands(surface)
+        else image.colorBands(surface, columns = false, collectFeatures = collectBandFeatures) ?:
             if (colorAcrossColumns) image.colorBands(surface, columns = true, collectFeatures = collectBandFeatures) else null
     } else null
     val luma = if ((planes || mode == RestorationMode.LUMA_BANDS) && allowLuma) {
@@ -146,7 +148,8 @@ internal fun analyzeRestoration(
     } else null
     val moire = if (surface != null && (mode == RestorationMode.MOIRE || (planes && luma == null))) {
         image.moire(surface, requireEvidence = mode != RestorationMode.MOIRE, likely = moireEvidence,
-            bandColumns = bandColor?.columns)
+            bandColumns = bandColor?.columns, rejectColorEdges = recoverPreviewBands && !moireEvidence &&
+                (bandColor?.decision?.probability ?: 0f) >= STRONG_BAND_CONFIDENCE)
     } else null
     val color = bandColor.takeIf { moire == null }
     val modes = buildList {

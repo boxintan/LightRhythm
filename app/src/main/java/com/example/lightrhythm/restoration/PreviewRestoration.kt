@@ -27,12 +27,9 @@ internal class PreviewRestoration(
             val plan = analyzeRestoration(
                 pixels, width, height, RestorationMode.AUTO, region, allowLuma, moireEvidence,
                 ANALYSIS_LIMIT, lumaAcrossColumns = false, colorAcrossColumns = true,
-                collectBandFeatures = useBandModel,
+                recoverPreviewBands = useBandModel,
             ) ?: return null
-            val decision = plan.color?.takeIf { useBandModel && plan.moire == null }?.let {
-                BandPolicy.predict(it.features, it.columns)
-            }
-            return pack(plan, region != null, decision)
+            return pack(plan, region != null, plan.color?.decision)
         }
 
         internal fun pack(

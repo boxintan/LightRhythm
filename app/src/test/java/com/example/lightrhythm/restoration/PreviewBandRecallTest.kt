@@ -1,0 +1,93 @@
+package com.example.lightrhythm.restoration
+
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import org.junit.Assert.*
+import org.junit.Test
+
+class PreviewBandRecallTest {
+    private val width = 240
+    private val height = 180
+    private fun scene(color: (x: Int, y: Int) -> Int): IntArray =
+        IntArray(width * height) { i ->
+            val tint = color(i % width, i / width)
+            (255 shl 24) or ((194 - tint / 2) shl 16) or (194 shl 8) or (194 + tint)
+        }
+    private fun wave(coordinate: Int, period: Double, amplitude: Int) =
+        (amplitude * sin(2 * PI * coordinate / period + .3)).roundToInt()
+    private fun preview(pixels: IntArray, lab: Boolean = true, moire: Boolean = false) =
+        PreviewRestoration.estimate(pixels, width, height, null, false, moire, useBandModel = lab)
+
+    @Test fun aColoredHeaderCannotHideThePerpendicularWave() {
+        for (period in listOf(53.0, 81.0, 133.0)) {
+            val pixels = scene { x, y -> wave(x, period, 20) + if (y in 20..54) 20 else 0 }
+            val original = pixels.copyOf()
+            val maps = requireNotNull(preview(pixels))
+            assertEquals(listOf(RestorationMode.COLOR_BANDS), maps.modes)
+            val decision = requireNotNull(maps.bandDecision)
+            assertTrue(decision.columns && decision.gain > 0f)
+            assertArrayEquals(original, pixels)
+            // The non-lab path still uses the original row-first rule.
+            if (period == 53.0) assertTrue(preview(pixels, lab = false)?.moire == true)
+        }
+    }
+
+    @Test fun weakSmoothBandsNeedAgreementAcrossTheSurface() {
+        for (columns in listOf(false, true)) {
+            val pixels = scene { x, y -> wave(if (columns) x else y, 67.0, 3) }
+            assertNull(preview(pixels, lab = false))
+            val decision = requireNotNull(preview(pixels)?.bandDecision)
+            assertEquals(columns, decision.columns)
+            assertTrue(decision.gain > 0f)
+        }
+        assertNull(preview(scene { x, y -> if (x < width / 3) wave(y, 67.0, 3) else 0 })?.bandDecision)
+        assertNull(preview(scene { _, y -> if (y / 30 % 2 == 0) 2 else -2 })?.bandDecision)
+    }
+
+    @Test fun verticalFillsAreNotPartOfTheRecoveredWave() {
+        fun fill(x: Int) = if (x / 45 % 2 == 0) 14 else -14
+        assertNull(preview(scene { x, _ -> fill(x) })?.bandDecision)
+        val pixels = scene { x, _ -> wave(x, 81.0, 14) + fill(x) }
+        val maps = requireNotNull(preview(pixels))
+        val decision = requireNotNull(maps.bandDecision)
+        assertTrue(decision.columns)
+        var before = 0.0
+        var after = 0.0
+        for (x in 0 until width) {
+            val tint = wave(x, 81.0, 14)
+            val blueOffset = tint - .299 * (-tint / 2) - .114 * tint
+            val corrected = blueOffset + maps.colorMap[4 * x] * decision.gain
+            before += blueOffset * blueOffset
+            after += corrected * corrected
+        }
+        assertTrue("before=$before after=$after", after < before * .5)
+    }
+
+    @Test fun gapsAndIsolatedSamplesProduceFiniteMaps() {
+        val pixels = scene { x, _ ->
+            if (x in 103..115 && x != 109) 55
+            else wave(x, 81.0, 14) + if (x / 45 % 2 == 0) 14 else -14
+        }
+        val maps = requireNotNull(preview(pixels))
+        assertTrue(maps.bandDecision?.columns == true)
+        assertTrue(maps.colorMap.all { it.isFinite() })
+    }
+
+    @Test fun independentMoireEvidenceRetainsPriorityOverSectionEdges() {
+        val pixels = scene { x, y -> wave(x, 53.0, 14) + if (y / 35 % 2 == 0) 14 else -14 }
+        assertTrue(preview(pixels)?.bandDecision?.columns == true)
+        assertTrue(preview(pixels, moire = true)?.moire == true)
+    }
+
+    @Test fun steepCurvedFringesStillWinOverABroadBand() {
+        for (period in listOf(7.0, 12.0, 18.0)) {
+            val pixels = scene { x, y -> wave(y, 86.0, 18) + wave(x + y * y / 300, period, 16) }
+            for (evidence in listOf(false, true)) {
+                val maps = requireNotNull(preview(pixels, moire = evidence))
+                assertTrue(maps.moire)
+                assertNull(maps.bandDecision)
+            }
+        }
+    }
+}

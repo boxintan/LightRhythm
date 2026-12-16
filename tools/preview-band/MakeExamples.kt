@@ -4,12 +4,14 @@ import java.util.stream.IntStream
 
 /** Per-frame chroma error versus the known clean slide is E(g) = base + 2*g*cross + g*g*power.
  * Include non-candidates in totals. No inferred or hand-tuned labels from the old algorithm. */
-private fun example(seed: Int, audit: Boolean): String {
+private fun example(seed: Int, audit: Boolean, recover: Boolean): String {
     val scene = syntheticScene(seed)
     val plan = analyzeRestoration(
         scene.pixels, scene.width, scene.height, RestorationMode.AUTO, null,
         allowLuma = false, moireEvidence = false, analysisLimit = 256,
-        lumaAcrossColumns = false, colorAcrossColumns = true, collectBandFeatures = true,
+        lumaAcrossColumns = false, colorAcrossColumns = true, collectBandFeatures = !recover,
+        // Keep training independent of the fitted classifier used for axis selection.
+        recoverPreviewBands = recover,
     )
     val color = plan?.color
     val image = plan?.image
@@ -40,7 +42,7 @@ private fun example(seed: Int, audit: Boolean): String {
     val columns = color?.columns
     if (audit) {
         // Measure the exact Float policy shipped to Android, including no-candidate frames.
-        val decision = color?.let { BandPolicy.predict(it.features, it.columns) }
+        val decision = if (recover) color?.decision else color?.let { BandPolicy.predict(it.features, it.columns) }
         val gain = decision?.gain?.toDouble() ?: 1.0
         fun error(scale: Double) = (base + 2 * cross * scale + power * scale * scale) / n
         val original = error(1.0)
@@ -65,10 +67,11 @@ private fun example(seed: Int, audit: Boolean): String {
 }
 
 fun main(args: Array<String>) {
-    val audit = args.first() == "--audit"
+    val recover = args.first() == "--audit"
+    val audit = recover || args.first() == "--baseline"
     val start = if (audit) args[1].toInt() else 0
     val end = args.last().toInt()
     require(start >= 0 && end > start)
     if (audit) println("seed\tkind\ttruth\tcandidate\tprobability\tgain\toptimal_gain\tinput_mse\ta_mse\tb_mse\tresult")
-    IntStream.range(start, end).parallel().mapToObj { example(it, audit) }.forEachOrdered(::println)
+    IntStream.range(start, end).parallel().mapToObj { example(it, audit, recover) }.forEachOrdered(::println)
 }

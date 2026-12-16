@@ -12,15 +12,37 @@ import kotlin.math.sqrt
 internal data class ColorBandCorrection(
     val blue: FloatArray, val red: FloatArray, val luma: FloatArray?, val columns: Boolean,
     val features: FloatArray? = null,
+    val decision: BandDecision? = null,
 )
 internal data class LumaCorrection(val gains: FloatArray, val columns: Boolean, val score: Float)
 
 private const val STRIPS = 5
+private const val MIN_CHROMA_RMS = 2.4f
+internal const val STRONG_BAND_CONFIDENCE = .90f
 
-/** Nonperiodic, dominant-surface band model inspired by Flicker Suppressor (Apache-2.0). */
+// Keep only the short profiles until the axis is settled. A rejected axis must
+// not allocate two full-size correction planes on the camera worker.
+private class BandCandidate(val confidence: Float, val build: () -> ColorBandCorrection)
+
+/** A slide header can pass the row filter before a perpendicular band is even tested.
+ * Check the second axis before running the direction-sensitive moire test. */
+internal fun AnalysisImage.previewBands(surface: BooleanArray): ColorBandCorrection? {
+    val rows = bandCandidate(surface, columns = false, recover = true)
+    if (rows != null && rows.confidence >= .55f) return rows.build()
+    val cols = bandCandidate(surface, columns = true, recover = true)
+    val chosen = if (rows == null || (cols != null && cols.confidence >= STRONG_BAND_CONFIDENCE)) cols else rows
+    return chosen?.build?.invoke()
+}
+
 internal fun AnalysisImage.colorBands(
     surface: BooleanArray, columns: Boolean, collectFeatures: Boolean = false, vivid: Boolean = false,
-): ColorBandCorrection? {
+): ColorBandCorrection? = bandCandidate(surface, columns, collectFeatures, vivid)?.build?.invoke()
+
+/** Nonperiodic, dominant-surface band model inspired by Flicker Suppressor (Apache-2.0). */
+private fun AnalysisImage.bandCandidate(
+    surface: BooleanArray, columns: Boolean, collectFeatures: Boolean = false, vivid: Boolean = false,
+    recover: Boolean = false,
+): BandCandidate? {
     if (surface.count { it } < y.size / 8) return null
     val chromaLimit = if (vivid) 175f else 69f
     val alongCount = if (columns) width else height
@@ -91,19 +113,28 @@ internal fun AnalysisImage.colorBands(
         FloatArray(alongCount) { line -> consensus(strips, line, 3, 0f) }
     }
     val amplitudes = FloatArray(2) { rms(merged[it], valid) }
+    val weak = maxOf(amplitudes[0], amplitudes[1]) < MIN_CHROMA_RMS
+    if (weak && !recover) return null
+    val minAmplitude = if (weak) 1.5f else MIN_CHROMA_RMS
     var support = 0
     for (strip in traces) {
         if ((0..1).any { channel ->
-                amplitudes[channel] >= 2.4f &&
+                amplitudes[channel] >= minAmplitude &&
                     correlation(merged[channel], strip[channel], valid) > .72f
             }) support++
     }
     // The alternate axis needs another strip of agreement before it can modify the preview.
-    if (support < (if (columns || vivid) 4 else 3)) return null
+    val requiredSupport = when {
+        weak -> STRIPS
+        columns || vivid -> 4
+        else -> 3
+    }
+    if (support < requiredSupport) return null
     if (vivid && maxOf(amplitudes[0], amplitudes[1]) < 25f) return null
     val strongestChannel = if (amplitudes[0] >= amplitudes[1]) 0 else 1
     val strongest = merged[strongestChannel]
     if (strongest.max() < 2f || strongest.min() > -2f) return null
+    var abrupt = false
     if (columns) {
         // Check the unsmoothed profile so a real column boundary cannot become a soft wave in the fit.
         val rawStrips = profiles.map { it[strongestChannel] }
@@ -117,47 +148,92 @@ internal fun AnalysisImage.colorBands(
             variation += step
             if (step >= abruptThreshold) abruptVariation += step
         }
-        if (variation <= 0f || abruptVariation > .38f * variation) return null
+        if (variation <= 0f) return null
+        abrupt = abruptVariation > .38f * variation
+        if (abrupt && !recover) return null
     }
-    val stripWidth = (maxAcross - minAcross).toFloat() / STRIPS
-    val positions = FloatArray(acrossCount) { ((it + .5f - minAcross) / stripWidth - .5f).coerceIn(0f, STRIPS - 1f) }
-    val leftNodes = IntArray(acrossCount) { positions[it].toInt() }
-    val rightNodes = IntArray(acrossCount) { minOf(leftNodes[it] + 1, STRIPS - 1) }
-    val fractions = FloatArray(acrossCount) { positions[it] - leftNodes[it] }
-    fun correctionPlane(channel: Int, limit: Float): FloatArray {
-        val common = merged[channel]
-        val local = traces.map { it[channel] }
-        val trusted = local.map { ramp(correlation(common, it, valid), .68f, .90f) }
-        val values = FloatArray(width * height)
-        val nodes = FloatArray(STRIPS)
-        for (line in 0 until alongCount) {
-            if (!valid[line]) continue
-            val base = common[line]
-            val localLimit = 1.2f + .72f * abs(base)
-            for (strip in nodes.indices) {
-                val estimate = local[strip][line]
-                val delta = if (estimate.isFinite()) (estimate - base).coerceIn(-localLimit, localLimit) else 0f
-                nodes[strip] = -(base + .85f * trusted[strip] * delta).coerceIn(-limit, limit) * .92f
+    val features = if (collectFeatures || recover) bandFeatures(profiles, valid, merged) else null
+    val decision = if (recover) BandPolicy.predict(features, columns) else null
+    val confidence = decision?.probability ?: 0f
+    if ((weak || abrupt) && confidence < STRONG_BAND_CONFIDENCE) return null
+    // A faint wave must be smooth even before filtering. A single table edge
+    // bigger than the entire RMS excursion is not sufficient evidence.
+    if (weak && (features == null || features[BAND_JUMP_RATIO] > 1f)) return null
+    if (abrupt) {
+        val b = continuousTrace(profiles, 0, valid, radius)
+        val r = continuousTrace(profiles, 1, valid, radius)
+        if (maxOf(rms(b, valid), rms(r, valid)) < MIN_CHROMA_RMS) return null
+        // Section colours are unreliable locally. Apply only the shared column
+        // signal, without reintroducing strip deltas or inferring brightness.
+        return BandCandidate(confidence) {
+            fun plane(wave: FloatArray, limit: Float) = FloatArray(y.size) { i ->
+                -wave[i % width].coerceIn(-limit, limit) * .92f
             }
-            for (across in 0 until acrossCount) {
-                val left = nodes[leftNodes[across]]
-                val right = nodes[rightNodes[across]]
-                values[line * alongStride + across * acrossStride] = left + (right - left) * fractions[across]
-            }
+            ColorBandCorrection(plane(b, 43f), plane(r, 37f), null, true, features, decision)
         }
-        return values
     }
-    // Confirm any brightness correction against the same color wave in several strips.
-    val lumaCorrelation = correlation(strongest, merged[2], valid)
-    val sign = if (lumaCorrelation > 0f) 1f else -1f
-    val luma = if (abs(lumaCorrelation) > .58f && traces.count { strip ->
-            sign * correlation(strip[strongestChannel], strip[2], valid) > .48f
-        } >= 4) {
-        val amount = (lumaCorrelation * rms(merged[2], valid) / rms(strongest, valid)).coerceIn(-.6f, .6f)
-        FloatArray(alongCount) { -(strongest[it] * amount).coerceIn(-10f, 10f) * .82f }
-    } else null
-    return ColorBandCorrection(correctionPlane(0, 43f), correctionPlane(1, 37f), luma, columns,
-        if (collectFeatures) bandFeatures(profiles, valid, merged) else null)
+    return BandCandidate(confidence) {
+        val stripWidth = (maxAcross - minAcross).toFloat() / STRIPS
+        val positions = FloatArray(acrossCount) { ((it + .5f - minAcross) / stripWidth - .5f).coerceIn(0f, STRIPS - 1f) }
+        val leftNodes = IntArray(acrossCount) { positions[it].toInt() }
+        val rightNodes = IntArray(acrossCount) { minOf(leftNodes[it] + 1, STRIPS - 1) }
+        val fractions = FloatArray(acrossCount) { positions[it] - leftNodes[it] }
+        fun correctionPlane(channel: Int, limit: Float): FloatArray {
+            val common = merged[channel]
+            val local = traces.map { it[channel] }
+            val trusted = local.map { ramp(correlation(common, it, valid), .68f, .90f) }
+            val values = FloatArray(width * height)
+            val nodes = FloatArray(STRIPS)
+            for (line in 0 until alongCount) {
+                if (!valid[line]) continue
+                val base = common[line]
+                val localLimit = 1.2f + .72f * abs(base)
+                for (strip in nodes.indices) {
+                    val estimate = local[strip][line]
+                    val delta = if (estimate.isFinite()) (estimate - base).coerceIn(-localLimit, localLimit) else 0f
+                    nodes[strip] = -(base + .85f * trusted[strip] * delta).coerceIn(-limit, limit) * .92f
+                }
+                for (across in 0 until acrossCount) {
+                    val left = nodes[leftNodes[across]]
+                    val right = nodes[rightNodes[across]]
+                    values[line * alongStride + across * acrossStride] = left + (right - left) * fractions[across]
+                }
+            }
+            return values
+        }
+        // Confirm any brightness correction against the same color wave in several strips.
+        val lumaCorrelation = correlation(strongest, merged[2], valid)
+        val sign = if (lumaCorrelation > 0f) 1f else -1f
+        val luma = if (abs(lumaCorrelation) > .58f && traces.count { strip ->
+                sign * correlation(strip[strongestChannel], strip[2], valid) > .48f
+            } >= 4) {
+            val amount = (lumaCorrelation * rms(merged[2], valid) / rms(strongest, valid)).coerceIn(-.6f, .6f)
+            FloatArray(alongCount) { -(strongest[it] * amount).coerceIn(-10f, 10f) * .82f }
+        } else null
+        ColorBandCorrection(correctionPlane(0, 43f), correctionPlane(1, 37f), luma, columns, features, decision)
+    }
+}
+
+/** Integrating the median in-strip difference avoids accumulating a slide's
+ * abrupt fill changes. Missing samples carry no correction, including isolated
+ * points with too little neighbourhood support for the smoothing window. */
+private fun continuousTrace(
+    profiles: Array<Array<FloatArray>>, channel: Int, valid: BooleanArray, radius: Int,
+): FloatArray {
+    val trace = FloatArray(valid.size)
+    val votes = FloatArray(STRIPS)
+    for (i in 1 until trace.size) {
+        var count = 0
+        for (strip in profiles) {
+            val delta = strip[channel][i] - strip[channel][i - 1]
+            if (abs(delta) <= 8f) votes[count++] = delta
+        }
+        Arrays.sort(votes, 0, count)
+        trace[i] = trace[i - 1] + if (count >= 3) votes[count / 2] else 0f
+    }
+    val wave = residual(trace, valid, radius)
+    for (i in wave.indices) if (!valid[i] || !wave[i].isFinite()) wave[i] = 0f
+    return wave
 }
 
 internal fun AnalysisImage.lumaBands(acrossColumns: Boolean, requireTextureDiversity: Boolean): LumaCorrection? {

@@ -1,5 +1,6 @@
 package com.example.lightrhythm.camera
 
+import com.example.lightrhythm.restoration.PreviewRestoration
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -31,6 +32,15 @@ class VividBandTrackerTest {
 
     @Test fun staticRainbowAndSingleSlideCutAreNotMotion() {
         repeat(9) { assertNull(feed(frame(if (it < 4) 0.0 else 1.6))) }
+    }
+
+    @Test fun primaryDetectionLeavesMovingSaturatedFramesForTheTracker() {
+        repeat(18) { i ->
+            val pixels = frame(i * .18)
+            assertNull(PreviewRestoration.estimate(pixels, width, height, null, false, false, useBandModel = true))
+            val result = feed(pixels)
+            if (i < 3) assertNull(result) else assertTrue(result != null)
+        }
     }
 
     @Test fun slowMovingRainbowBuildsEvidenceWithoutCountingStationaryJitter() {
