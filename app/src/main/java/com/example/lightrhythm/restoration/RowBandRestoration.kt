@@ -19,9 +19,10 @@ private const val STRIPS = 5
 
 /** Nonperiodic, dominant-surface band model inspired by Flicker Suppressor (Apache-2.0). */
 internal fun AnalysisImage.colorBands(
-    surface: BooleanArray, columns: Boolean, collectFeatures: Boolean = false,
+    surface: BooleanArray, columns: Boolean, collectFeatures: Boolean = false, vivid: Boolean = false,
 ): ColorBandCorrection? {
     if (surface.count { it } < y.size / 8) return null
+    val chromaLimit = if (vivid) 175f else 69f
     val alongCount = if (columns) width else height
     val acrossCount = if (columns) height else width
     val alongStride = if (columns) 1 else width
@@ -45,7 +46,7 @@ internal fun AnalysisImage.colorBands(
         var count = 0
         for (across in start until end) {
             val i = line * alongStride + across * acrossStride
-            if (!surface[i] || maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > 69f) continue
+            if (!surface[i] || maxOf(abs(blue[i]), abs(red[i]), abs(blue[i] - red[i])) > chromaLimit) continue
             acceptedPixels[count] = i
             luminanceScratch[count++] = y[i]
         }
@@ -98,7 +99,8 @@ internal fun AnalysisImage.colorBands(
             }) support++
     }
     // The alternate axis needs another strip of agreement before it can modify the preview.
-    if (support < (if (columns) 4 else 3)) return null
+    if (support < (if (columns || vivid) 4 else 3)) return null
+    if (vivid && maxOf(amplitudes[0], amplitudes[1]) < 25f) return null
     val strongestChannel = if (amplitudes[0] >= amplitudes[1]) 0 else 1
     val strongest = merged[strongestChannel]
     if (strongest.max() < 2f || strongest.min() > -2f) return null

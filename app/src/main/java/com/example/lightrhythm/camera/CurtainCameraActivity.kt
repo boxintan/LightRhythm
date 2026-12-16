@@ -84,6 +84,7 @@ class CurtainCameraActivity : ComponentActivity() {
     private var antiFlicker by mutableStateOf(AntiFlickerStatus(AntiFlickerState.UNAVAILABLE))
     private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
     private val bandHistory = BandGainHistory()
+    private val vividTracker = VividBandTracker()
     private var analyzedStream = -1L // Camera worker only
     private var lastPostedStatus: String? = null
     private var lastPostedLumaStatus: String? = null
@@ -244,12 +245,30 @@ class CurtainCameraActivity : ComponentActivity() {
         val moireEvidence = frame.moireEvidence?.takeIf {
             it.streamId == frame.sessionId && it.timestampNs == frame.timestampNanos
         }
-        val restored = if (settings.editing || pixels == null || preview?.showsCorrection != true ||
-            SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS) null else try {
+        val available = !settings.editing && preview?.showsCorrection == true &&
+            SystemClock.elapsedRealtimeNanos() - frame.receivedNanos <= PREVIEW_BUDGET_NANOS
+        val primary = if (!available || pixels == null) null else try {
             PreviewRestoration.estimate(pixels, frame.geometry.width, frame.geometry.height,
                 sensorRegion?.let { it::weight }, hasLumaEvidence, moireEvidence?.isSuspected == true,
                 useBandModel = BuildConfig.BAND_MODEL_LAB)
         } catch (_: Exception) { null }
+        // Only augment an empty automatic preview. Never replace the manual selection,
+        // influence the exposure search or compete with a moire/luma map.
+        val vivid = if (BuildConfig.BAND_MODEL_LAB && primary == null && available && pixels != null &&
+            settings.manualRegion == null && !hasLumaEvidence && moireEvidence?.isSuspected != true &&
+            SystemClock.elapsedRealtimeNanos() - frame.receivedNanos < PREVIEW_BUDGET_NANOS) {
+            try {
+                vividTracker.update(pixels, frame.geometry.width, frame.geometry.height,
+                    frame.timestampNanos, settings.revision)
+            } catch (_: Exception) {
+                vividTracker.reset()
+                null
+            }
+        } else {
+            vividTracker.reset()
+            null
+        }
+        val restored = primary ?: vivid?.maps
         if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) {
             return
         }
@@ -258,13 +277,15 @@ class CurtainCameraActivity : ComponentActivity() {
         val modelGain = if (BuildConfig.BAND_MODEL_LAB) bandHistory.update(
             fixed?.bandDecision, frame.timestampNanos, selection.streamId, settings.revision,
         ) else 1f
-        val uprightRegion = sensorRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
-        preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default,
+        val displayRegion = vivid?.region?.takeIf { fixed != null } ?: sensorRegion
+        val uprightRegion = displayRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
+        preview?.show(CurtainDisplayFrame(frame, settings.revision, displayRegion ?: CurtainRegion.Default,
             correction = null, restored = fixed?.let { RestoredPreview(frame.id, it, modelGain) }))
         val message = when {
             frame.adjustingZoom -> "变焦后正在重新检测"
             frame.probingExposure -> "正在比较不同快门下的横纹"
             settings.editing -> "正在调整修复范围"
+            fixed?.vivid == true -> "检测到移动强彩带，B 模式可校正"
             fixed?.bandDecision != null -> "本帧检测到彩带候选，已计算 AI 修复强度"
             fixed != null -> "本帧已校正${fixed.label}"
             overdue -> "当前帧校正超时，显示原画面"

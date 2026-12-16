@@ -11,6 +11,7 @@ internal class PreviewRestoration(
     val modes: List<RestorationMode>,
     val hasRegion: Boolean,
     val bandDecision: BandDecision? = null,
+    val vivid: Boolean = false,
 ) {
     val label: String get() = modes.joinToString("、") { it.title }
 
@@ -23,13 +24,21 @@ internal class PreviewRestoration(
             useBandModel: Boolean = false,
         ): PreviewRestoration? {
             if (minOf(width, height) < 48) return null
-            val (image, color, luma, moire, modes, colorWeight) = analyzeRestoration(
+            val plan = analyzeRestoration(
                 pixels, width, height, RestorationMode.AUTO, region, allowLuma, moireEvidence,
                 ANALYSIS_LIMIT, lumaAcrossColumns = false, colorAcrossColumns = true,
                 collectBandFeatures = useBandModel,
             ) ?: return null
-            val decision = if (!useBandModel || color == null || moire != null) null else
-                BandPolicy.predict(color.features, color.columns)
+            val decision = plan.color?.takeIf { useBandModel && plan.moire == null }?.let {
+                BandPolicy.predict(it.features, it.columns)
+            }
+            return pack(plan, region != null, decision)
+        }
+
+        internal fun pack(
+            plan: RestorationPlan, hasRegion: Boolean, decision: BandDecision?, vivid: Boolean = false,
+        ): PreviewRestoration {
+            val (image, color, luma, moire, modes, colorWeight) = plan
             val mask = moire?.surface ?: colorWeight
             val blue = moire?.blue ?: color?.blue
             val red = moire?.red ?: color?.red
@@ -54,7 +63,7 @@ internal class PreviewRestoration(
                 }
             }
             return PreviewRestoration(image.width, image.height, colorMap, detailMap,
-                image.surfaceThreshold, moire != null, modes, region != null, decision)
+                image.surfaceThreshold, moire != null, modes, hasRegion, decision, vivid)
         }
     }
 }

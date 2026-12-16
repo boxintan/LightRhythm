@@ -24,6 +24,8 @@ def compile_lab():
     stdlib = next(lib.glob("kotlin-stdlib-[0-9]*.jar"))
     jar = OUT / "lab.jar"
     sources = sorted(p for p in SRC.glob("*.kt") if p.name != "BitmapRestoration.kt")
+    sources += [SRC.parent / "camera" / f"{name}.kt"
+                for name in ("CurtainGeometry", "CurtainLocator", "VividBandTracker")]
     subprocess.run([JAVA, "-cp", str(lib / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                     "-no-stdlib", "-no-reflect", "-classpath", str(stdlib), "-d", str(jar),
                     *sources, *sorted(HERE.glob("*.kt"))], check=True)
@@ -35,14 +37,16 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     train = commands.add_parser("train", help="Recreate synthetic data and weights in build/preview-band")
     train.add_argument("--test", action="store_true", help="Also evaluate the held-out synthetic scenes")
-    replay = commands.add_parser("replay", help="Evaluate committed Kotlin weights on local frames")
-    replay.add_argument("images", type=Path, nargs="+")
+    for name in ("replay", "vivid"):
+        replay = commands.add_parser(name, help="Evaluate committed Kotlin weights on local frames")
+        replay.add_argument("images", type=Path, nargs="+")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     java = [JAVA, "-Xmx1200m", "-Djava.awt.headless=true", "-cp", compile_lab()]
     package = "com.example.lightrhythm.restoration."
-    if args.action == "replay":
-        subprocess.run([*java, package + "ReplayPreviewKt", *args.images], check=True)
+    if args.action in ("replay", "vivid"):
+        main_class = "ReplayVividKt" if args.action == "vivid" else "ReplayPreviewKt"
+        subprocess.run([*java, package + main_class, *args.images], check=True)
         return
 
     import numpy  # Check the training dependency before generating scenes.

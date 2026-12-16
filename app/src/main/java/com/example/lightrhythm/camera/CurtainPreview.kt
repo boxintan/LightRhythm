@@ -158,7 +158,9 @@ internal class PreviewRenderer(
         val newFrame = uploadedId != frame.id
         val now = SystemClock.elapsedRealtimeNanos()
         val showRestored = corrected()
-        val restored = if (showRestored) displayFrame.usableRestoration(revision.get(), now) else null
+        val assisted = bandModelSelected()
+        val restored = if (showRestored) displayFrame.usableRestoration(revision.get(), now)
+            ?.takeUnless { it.vivid && !assisted } else null
         val picture = frame.bitmap
         val geometry = frame.geometry
         val area = FitArea.of(surfaceWidth, surfaceHeight, geometry)
@@ -181,7 +183,7 @@ internal class PreviewRenderer(
         glUniform1i(uniform("gainMap"), 1)
         glUniform1i(uniform("repairMode"), if (restored == null) 0 else if (restored.moire) 2 else 1)
         if (correction != null) bindCorrection(frame, correction)
-        if (restored != null) bindRestoration(frame.id, restored, displayFrame.restored?.modelGain ?: 1f)
+        if (restored != null) bindRestoration(frame.id, restored, if (assisted) displayFrame.restored?.modelGain ?: 1f else 1f)
         if (correction != null || restored?.hasRegion == true) bindRegion(displayFrame.region)
         glUniform1i(uniform("rotation"), geometry.rotation / 90)
         glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer[0])
@@ -212,7 +214,8 @@ internal class PreviewRenderer(
         glUniform1i(uniform("hasRegion"), if (maps.hasRegion) 1 else 0)
         glUniform1i(uniform("hasDetail"), if (maps.detailMap != null) 1 else 0)
         // A/B shares the same maps and exposure. Rebind the gain even on a redraw of this frame.
-        val scale = if (bandModelSelected() && maps.bandDecision != null) modelGain else 1f
+        glUniform1i(uniform("vivid"), if (maps.vivid) 1 else 0)
+        val scale = if (maps.bandDecision != null) modelGain else 1f
         glUniform1f(uniform("bandScale"), scale)
         if (uploadedMapsId == frameId) return
         uploadMap(2, maps.colorMap, maps.width, maps.height)
@@ -311,6 +314,7 @@ internal class PreviewRenderer(
             uniform bool hasDetail;
             uniform float threshold;
             uniform float bandScale;
+            uniform bool vivid;
             uniform int rotation;
             uniform vec2 corners[4];
             uniform float rows;
@@ -361,8 +365,8 @@ internal class PreviewRenderer(
                         delta = vec2(0.0);
                     }
                 } else {
-                    weight = profile.z * ramp(y, threshold - 48.0, threshold - 12.0)
-                        * (1.0 - ramp(saturation, 72.0, 134.0));
+                    float fade = vivid ? ramp(saturation, 150.0, 230.0) : ramp(saturation, 72.0, 134.0);
+                    weight = profile.z * ramp(y, threshold - 48.0, threshold - 12.0) * (1.0 - fade);
                     delta *= bandScale;
                     changeY += profile.w * weight * min(1.0, bandScale);
                 }

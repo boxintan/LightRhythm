@@ -1,35 +1,14 @@
 package com.example.lightrhythm.camera
 
-import android.graphics.Bitmap
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /** Finds the bright interior of a projection with four visible, supported edges. */
 internal object CurtainLocator {
-    fun locate(bitmap: Bitmap): CurtainRegion? {
-        val scale = 96f / maxOf(bitmap.width, bitmap.height)
-        val width = (bitmap.width * scale).roundToInt()
-        val height = (bitmap.height * scale).roundToInt()
-        if (width < 24 || height < 24) return null
-        val sample = Bitmap.createScaledBitmap(bitmap, width, height, true)
-        val pixels = IntArray(width * height)
-        try {
-            sample.getPixels(pixels, 0, width, 0, 0, width, height)
-        } finally {
-            if (sample !== bitmap) sample.recycle()
-        }
-        for (index in pixels.indices) {
-            val rgb = pixels[index]
-            val red = (rgb shr 16) and 255
-            val green = (rgb shr 8) and 255
-            val blue = rgb and 255
-            pixels[index] = (54 * red + 183 * green + 19 * blue) shr 8
-        }
-        return locate(width, height, pixels)
+    fun locate(width: Int, height: Int, luma: IntArray): CurtainRegion? {
+        return locate(width, height, luma, threshold(luma) ?: return null)
     }
 
-    fun locate(width: Int, height: Int, luma: IntArray): CurtainRegion? {
-        val threshold = threshold(luma) ?: return null
+    fun locate(width: Int, height: Int, luma: IntArray, threshold: Int): CurtainRegion? {
         val component = largestBrightArea(width, height, luma, threshold)
         if (component.size < luma.size * .10f) return null
 

@@ -33,9 +33,9 @@ class BandModelGpuTest {
             bitmap.eraseColor(Color.rgb(192, 192, 192))
             val geometry = FrameGeometry(SIZE, SIZE, 0)
             val pixel = ByteBuffer.allocateDirect(4)
-            fun maps(decision: BandDecision?) = PreviewRestoration(
+            fun maps(decision: BandDecision?, vivid: Boolean = false) = PreviewRestoration(
                 1, 1, floatArrayOf(32f, -16f, 1f, 4f), null, 100f, false,
-                listOf(RestorationMode.COLOR_BANDS), hasRegion = false, bandDecision = decision,
+                listOf(RestorationMode.COLOR_BANDS), hasRegion = false, bandDecision = decision, vivid = vivid,
             )
             fun draw(id: Long, maps: PreviewRestoration, model: Boolean): List<Int> {
                 selected = model
@@ -61,6 +61,10 @@ class BandModelGpuTest {
             // Leave the non-unit gain bound before switching frames, with the model still on.
             assertEquals("B after A", reduced, draw(1L, withModel, model = true))
             assertEquals("No stale gain", baseline, draw(2L, maps(null), model = true))
+            val fallback = maps(BandDecision(.99f, 1f, false), vivid = true)
+            checkRgb(draw(3L, fallback, model = false), 192, 192, 192)
+            assertEquals(baseline, draw(3L, fallback, model = true))
+            checkRgb(draw(3L, fallback, model = false), 192, 192, 192)
         } finally {
             latest.set(null)
             bitmap.recycle()

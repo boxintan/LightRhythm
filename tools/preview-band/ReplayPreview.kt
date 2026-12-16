@@ -61,16 +61,16 @@ private fun replay(input: BufferedImage): List<String> {
         image.metrics(mask, versions, columns = false) + image.metrics(mask, versions, columns = true)
 }
 
-private data class Chroma(val blue: FloatArray, val red: FloatArray)
+internal data class Chroma(val blue: FloatArray, val red: FloatArray)
 
 private fun green(b: Float, r: Float) = -(.299f * r + .114f * b) / .587f
-private fun AnalysisImage.saturation(i: Int): Float {
+internal fun AnalysisImage.saturation(i: Int): Float {
     val g = green(blue[i], red[i])
     return maxOf(blue[i], red[i], g) - minOf(blue[i], red[i], g)
 }
 
 // CurtainPreview.restorePixel at map texel centers, with region=1 and luma gain=1.
-private fun AnalysisImage.corrected(map: PreviewRestoration?, mask: BooleanArray): Chroma? {
+internal fun AnalysisImage.corrected(map: PreviewRestoration?, mask: BooleanArray): Chroma? {
     if (map == null) return null
     check(width == map.width && height == map.height)
     val out = Chroma(blue.copyOf(), red.copyOf())
@@ -83,7 +83,8 @@ private fun AnalysisImage.corrected(map: PreviewRestoration?, mask: BooleanArray
         val weight = c[k + 2] * if (map.moire) {
             ramp(y[i], map.threshold - 60f, map.threshold - 19f) * (1f - ramp(sat, 78f, 140f))
         } else {
-            ramp(y[i], map.threshold - 48f, map.threshold - 12f) * (1f - ramp(sat, 72f, 134f))
+            val fade = if (map.vivid) ramp(sat, 150f, 230f) else ramp(sat, 72f, 134f)
+            ramp(y[i], map.threshold - 48f, map.threshold - 12f) * (1f - fade)
         }
         var db = c[k] * gain * weight
         var dr = c[k + 1] * gain * weight
@@ -113,14 +114,14 @@ private fun AnalysisImage.corrected(map: PreviewRestoration?, mask: BooleanArray
 // Both axes are reported regardless of the model decision. Fit each channel against
 // actual line coordinates so missing rows do not collapse gaps. Units are 8-bit
 // Rec.601 sample levels: sqrt(mean(residual(B-Y)^2 + residual(R-Y)^2)).
-private fun AnalysisImage.metrics(mask: BooleanArray, versions: List<Chroma>, columns: Boolean): List<String> {
+internal fun AnalysisImage.metrics(mask: BooleanArray, versions: List<Chroma>, columns: Boolean): List<String> {
     val lines = if (columns) width else height
     val span = if (columns) height else width
     val samples = (0 until lines).associateWith { line ->
         (0 until span).map { if (columns) it * width + line else line * width + it }.filter { mask[it] }
     }.filterValues { it.size >= maxOf(8, span / 5) }
     val n = samples.size
-    if (n < maxOf(12, lines / 4)) return listOf(n.toString(), "NA", "NA", "NA")
+    if (n < maxOf(12, lines / 4)) return listOf(n.toString()) + List(versions.size) { "NA" }
     val center = samples.keys.average()
     val xx = samples.keys.sumOf { (it - center) * (it - center) }
     fun variance(channel: FloatArray): Double {
