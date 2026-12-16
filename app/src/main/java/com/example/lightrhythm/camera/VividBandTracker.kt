@@ -14,27 +14,27 @@ internal data class VividPreview(val maps: PreviewRestoration, val region: Curta
 /** Additional lab-only path for strong, moving projector colour sequences. It cannot
  * drive exposure. Only the sensor rows are analysed, before screen rotation. */
 internal class VividBandTracker {
-    private var previous: FloatArray? = null
+    private val history = ArrayDeque<FloatArray>(4)
     private var region: CurtainRegion? = null
-    private var changes = 0
     private var lastTime = 0L
     private var lastRevision = -1L
+    private var lastExposureRevision = -1L
     private var lastWidth = 0
     private var lastHeight = 0
 
     fun reset() {
-        previous = null
+        history.clear()
         region = null
-        changes = 0
     }
 
     fun update(
         pixels: IntArray, width: Int, height: Int, timestampNs: Long, revision: Long,
+        exposureRevision: Long = 0L,
     ): VividPreview? {
         fun miss(): VividPreview? { reset(); return null }
         if (minOf(width, height) < 48 || pixels.size != width * height) return miss()
         val panel = locate(pixels, width, height) ?: return miss()
-        if (region?.isNear(panel) != true || revision != lastRevision ||
+        if (region?.isNear(panel) != true || revision != lastRevision || exposureRevision != lastExposureRevision ||
             width != lastWidth || height != lastHeight || timestampNs - lastTime !in 1..150_000_000L) reset()
 
         val image = AnalysisImage.create(pixels, width, height, PreviewRestoration.ANALYSIS_LIMIT, panel::weight)
@@ -43,38 +43,65 @@ internal class VividBandTracker {
         val decision = BandPolicy.predict(band.features, false) ?: return miss()
         // A high network score on its own says little for such saturated inputs.
         if (decision.probability < .9f) return miss()
-        val trace = band.trace(panel, image.width, image.height)
-        changes = (changes shl 1) and 7
-        previous?.let { old ->
-            var square = 0f
-            for (i in trace.indices) {
-                val diff = trace[i] - old[i]
-                square += diff * diff
-            }
-            if (square > 12f * 12f * trace.size) changes = changes or 1
-        }
-        previous = trace
+        val moving = recordMotion(band.trace(panel, image.width, image.height))
         region = panel
         lastRevision = revision
+        lastExposureRevision = exposureRevision
         lastTime = timestampNs
         lastWidth = width
         lastHeight = height
-        // One slide cut or a repeated static rainbow is insufficient. Permit a duplicated frame.
-        if (changes.countOneBits() < 2) return null
+        if (!moving) return null
         val plan = RestorationPlan(image, band.copy(luma = null), null, null,
             listOf(RestorationMode.COLOR_BANDS), image.colorWeight(surface))
         return VividPreview(PreviewRestoration.pack(plan, true, decision, vivid = true), panel)
     }
 
+    private fun recordMotion(trace: FloatArray): Boolean {
+        if (history.size == 4) history.removeFirst()
+        history.addLast(trace)
+        val threshold = 12f * 12f * trace.size
+        var changes = 0
+        var energy = 0f
+        for (i in 1 until history.size) {
+            val step = distanceSquared(history[i - 1], history[i])
+            energy += step
+            if (step > threshold) changes++
+        }
+        // Two large changes tolerate a duplicated frame. For small changes, only
+        // sustained drift can exceed twice the sum of the three squared steps.
+        if (changes >= 2) return true
+        if (changes != 0 || history.size < 4) return false
+        val displacement = distanceSquared(history.first(), trace)
+        return displacement > threshold && displacement > 2f * energy
+    }
+
+    private fun distanceSquared(a: FloatArray, b: FloatArray): Float {
+        var sum = 0f
+        for (i in a.indices) {
+            val diff = a[i] - b[i]
+            sum += diff * diff
+        }
+        return sum
+    }
+
     private fun ColorBandCorrection.trace(panel: CurtainRegion, width: Int, height: Int): FloatArray {
-        val center = panel.corners.sumOf { it.x.toDouble() }.toFloat() * .25f
-        val x = (center * width).toInt().coerceIn(0, width - 1)
+        val left = (panel.corners[0].x + panel.corners[3].x) * .5f
+        val right = (panel.corners[1].x + panel.corners[2].x) * .5f
+        fun x(fraction: Float) = ((left + (right - left) * fraction) * width).toInt().coerceIn(0, width - 1)
+        val x1 = x(.2f)
+        val x2 = x(.5f)
+        val x3 = x(.8f)
         val top = (panel.corners[0].y + panel.corners[1].y) * .5f
         val bottom = (panel.corners[2].y + panel.corners[3].y) * .5f
         return FloatArray(96) { i ->
             val position = .18f + .64f * (i / 2 + .5f) / 48f
             val y = ((top + (bottom - top) * position) * height).toInt().coerceIn(0, height - 1)
-            (if (i % 2 == 0) blue else red)[y * width + x]
+            // Take the median across the panel so an animated inset cannot drive motion alone.
+            val plane = if (i % 2 == 0) blue else red
+            val a = plane[y * width + x1]
+            val b = plane[y * width + x2]
+            val c = plane[y * width + x3]
+            b.coerceIn(minOf(a, c), maxOf(a, c))
         }
     }
 

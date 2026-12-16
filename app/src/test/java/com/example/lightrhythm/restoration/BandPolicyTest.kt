@@ -12,14 +12,28 @@ class BandPolicyTest {
         val x = floatArrayOf(24.872467f, 1.6168977f, .28910655f, .9658138f, .59938776f,
             .097940095f, .29017317f, 0f, .18223476f, 27.145964f, .94229466f, 1.2760465f)
         val out = requireNotNull(BandPolicy.predict(x, false))
-        assertEquals(.99999794f, out.probability, 1e-5f)
-        assertEquals(1.1442366f, out.gain, 1e-5f)
+        assertEquals(.99999903f, out.probability, 1e-5f)
+        assertEquals(1.1435571f, out.gain, 1e-5f)
         assertNull(BandPolicy.predict(null, false))
         assertNull(BandPolicy.predict(FloatArray(7), false))
         x[2] = Float.NaN
         assertNull(BandPolicy.predict(x, false))
         x[2] = Float.POSITIVE_INFINITY
         assertNull(BandPolicy.predict(x, false))
+    }
+
+    @Test fun confidentAxisCanNeedLessCorrectionOrNoAdjustment() {
+        // Paired training fixtures 21 and 22. The first contains tinted sections
+        // with a least-squares gain of 0.427. The second is near the neutral target.
+        val sections = floatArrayOf(18.338163f, 1.9090027f, .4442939f, .42260784f, .53825176f,
+            .19462433f, 1.6421206f, .33500117f, .61036545f, 26.66218f, .82202667f, 1.1460556f)
+        val header = floatArrayOf(26.265947f, 1.5788674f, .2604175f, .50376487f, .17268187f,
+            .08318028f, 1.01085f, .11269668f, .21678437f, 19.15498f, .8964272f, 1.1898855f)
+        val reduced = requireNotNull(BandPolicy.predict(sections, false))
+        val neutral = requireNotNull(BandPolicy.predict(header, false))
+        assertTrue(reduced.probability > .99f && neutral.probability > .99f)
+        assertEquals(.813474f, reduced.gain, 1e-5f)
+        assertEquals(1f, neutral.gain, 0f)
     }
 
     private fun slide(tint: (Int, Int) -> Int) = IntArray(240 * 180) { i ->
@@ -71,15 +85,16 @@ class BandPolicyTest {
         val history = BandGainHistory()
         val a = BandDecision(.98f, 1.02f, false)
         val b = a.copy(gain = 1.16f)
-        assertEquals(a.gain, history.update(a, 0, 1, 1), 0f)
-        val gain = history.update(b, 33_000_000, 1, 1)
+        assertEquals(a.gain, history.update(a, 0, 1, 1, 0), 0f)
+        val gain = history.update(b, 33_000_000, 1, 1, 0)
         assertTrue(gain > a.gain && gain < b.gain)
-        assertEquals(a.gain, history.update(a, 66_000_000, 2, 1), 0f)
-        assertEquals(b.gain, history.update(b, 99_000_000, 2, 2), 0f)
-        assertEquals(a.gain, history.update(a.copy(columns = true), 132_000_000, 2, 2), 0f)
-        assertEquals(1f, history.update(null, 165_000_000, 2, 2), 0f)
-        assertEquals(b.gain, history.update(b, 198_000_000, 2, 2), 0f)
-        assertEquals(a.gain, history.update(a, 600_000_000, 2, 2), 0f)
-        assertEquals(0f, history.update(a.copy(gain = 0f), 630_000_000, 2, 2), 0f)
+        assertEquals(a.gain, history.update(a, 66_000_000, 2, 1, 0), 0f)
+        assertEquals(b.gain, history.update(b, 99_000_000, 2, 2, 0), 0f)
+        assertEquals(a.gain, history.update(a.copy(columns = true), 132_000_000, 2, 2, 0), 0f)
+        assertEquals(1f, history.update(null, 165_000_000, 2, 2, 0), 0f)
+        assertEquals(b.gain, history.update(b, 198_000_000, 2, 2, 0), 0f)
+        assertEquals(a.gain, history.update(a, 231_000_000, 2, 2, 1), 0f)
+        assertEquals(b.gain, history.update(b, 600_000_000, 2, 2, 1), 0f)
+        assertEquals(0f, history.update(a.copy(gain = 0f), 630_000_000, 2, 2, 1), 0f)
     }
 }

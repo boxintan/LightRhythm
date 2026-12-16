@@ -259,7 +259,7 @@ class CurtainCameraActivity : ComponentActivity() {
             SystemClock.elapsedRealtimeNanos() - frame.receivedNanos < PREVIEW_BUDGET_NANOS) {
             try {
                 vividTracker.update(pixels, frame.geometry.width, frame.geometry.height,
-                    frame.timestampNanos, settings.revision)
+                    frame.timestampNanos, settings.revision, frame.exposureRevision)
             } catch (_: Exception) {
                 vividTracker.reset()
                 null
@@ -275,7 +275,7 @@ class CurtainCameraActivity : ComponentActivity() {
         val overdue = SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS
         val fixed = restored.takeUnless { overdue }
         val modelGain = if (BuildConfig.BAND_MODEL_LAB) bandHistory.update(
-            fixed?.bandDecision, frame.timestampNanos, selection.streamId, settings.revision,
+            fixed?.bandDecision, frame.timestampNanos, selection.streamId, settings.revision, frame.exposureRevision,
         ) else 1f
         val displayRegion = vivid?.region?.takeIf { fixed != null } ?: sensorRegion
         val uprightRegion = displayRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)

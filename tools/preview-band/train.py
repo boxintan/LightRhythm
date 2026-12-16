@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import numpy as np
 
+MIN_GAIN = 0.80
 MAX_GAIN = 1.18
 DIMS = (12, 16, 8, 2)
 
@@ -19,8 +20,10 @@ def load(path):
     base, cross, power = np.array([r[5:8] for r in lines], float).T
     # Probability target is an injected artefact on this specific candidate axis.
     # Regression target is the least-squares colour gain on the paired clean slide.
-    gain = np.clip(-cross / np.maximum(power, 1e-7), 1, MAX_GAIN)
-    target = np.stack([present & correct_axis, (gain - 1) / (MAX_GAIN - 1)], axis=1)
+    # A real band can overlap a designed fill. Even on the correct axis the
+    # original correction may be too strong, so keep both sides of unity.
+    gain = np.clip(-cross / np.maximum(power, 1e-7), MIN_GAIN, MAX_GAIN)
+    target = np.stack([present & correct_axis, (gain - MIN_GAIN) / (MAX_GAIN - MIN_GAIN)], axis=1)
     assert x.shape == (len(lines), DIMS[0]) and np.isfinite(x).all()
     return ids, present, active, x, target, (base, cross, power)
 
@@ -45,7 +48,9 @@ def gradients(x, target, params):
 def policy(pred):
     p, strength = pred.T
     # Match the bounded, continuous confidence ramps in BandPolicy.kt.
-    return np.clip((p - .03) / .42, 0, 1) + np.clip((p - .55) / .35, 0, 1) * strength * (MAX_GAIN - 1)
+    delta = MIN_GAIN + strength * (MAX_GAIN - MIN_GAIN) - 1
+    adjustment = delta * np.clip((np.abs(delta) - .03) / .09, 0, 1)
+    return np.clip((p - .03) / .42, 0, 1) + np.clip((p - .55) / .35, 0, 1) * adjustment
 
 
 def train(x, target, train_mask, validation):

@@ -1,5 +1,8 @@
 """Build the JVM lab using the repository's cached Gradle distribution, then train or replay."""
 import argparse
+from collections import Counter
+import csv
+from math import sqrt
 import os
 from pathlib import Path
 import re
@@ -32,18 +35,44 @@ def compile_lab():
     return os.pathsep.join((str(jar), str(stdlib)))
 
 
+def audit_policy(java, start, end):
+    """Score the app's Kotlin policy without retraining or loading Python weights."""
+    report = OUT / f"audit-{start}-{end}.tsv"
+    with report.open("wb") as output:
+        subprocess.run([*java, "com.example.lightrhythm.restoration.MakeExamplesKt",
+                        "--audit", str(start), str(end)], stdout=output, check=True)
+    with report.open(encoding="utf-8") as source:
+        rows = list(csv.DictReader(source, delimiter="\t"))
+    print("Per-scene report:", report)
+    for label in ("banded", "clean"):
+        group = [row for row in rows if (row["truth"] == "clean") == (label == "clean")]
+        if not group:
+            continue
+        rms = [round(sqrt(sum(float(row[key]) for row in group) / len(group)), 4)
+               for key in ("input_mse", "a_mse", "b_mse")]
+        print(label, len(group), "RMS input/A/B", rms, dict(Counter(row["result"] for row in group)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     train = commands.add_parser("train", help="Recreate synthetic data and weights in build/preview-band")
     train.add_argument("--test", action="store_true", help="Also evaluate the held-out synthetic scenes")
+    audit = commands.add_parser("audit", help="Replay synthetic seeds with the committed Kotlin policy")
+    audit.add_argument("--start", type=int, default=8500, help="First seed (inclusive)")
+    audit.add_argument("--end", type=int, default=10000, help="Last seed (exclusive)")
     for name in ("replay", "vivid"):
         replay = commands.add_parser(name, help="Evaluate committed Kotlin weights on local frames")
         replay.add_argument("images", type=Path, nargs="+")
     args = parser.parse_args()
+    if args.action == "audit" and not 0 <= args.start < args.end <= 2**31 - 1:
+        parser.error("audit expects 0 <= start < end <= 2147483647")
     OUT.mkdir(parents=True, exist_ok=True)
     java = [JAVA, "-Xmx1200m", "-Djava.awt.headless=true", "-cp", compile_lab()]
     package = "com.example.lightrhythm.restoration."
+    if args.action == "audit":
+        audit_policy(java, args.start, args.end)
+        return
     if args.action in ("replay", "vivid"):
         main_class = "ReplayVividKt" if args.action == "vivid" else "ReplayPreviewKt"
         subprocess.run([*java, package + main_class, *args.images], check=True)

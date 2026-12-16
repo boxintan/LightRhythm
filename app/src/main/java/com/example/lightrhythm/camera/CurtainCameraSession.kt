@@ -43,6 +43,7 @@ internal data class CameraFrame(
     val rollingEvidence: RollingLumaEvidence? = null,
     val probingExposure: Boolean = false,
     val adjustingZoom: Boolean = false,
+    val exposureRevision: Long = 0L,
 )
 
 internal data class CurtainFrameRequest(
@@ -216,7 +217,7 @@ internal class CurtainCameraSession(
             }
             CameraFrame(frameIds.incrementAndGet(), request, timestamp, received, bitmap, geometry,
                 evidence?.banding, selection, evidence?.moire, evidence?.rollingLuma,
-                probingExposure, adjustingZoom) to pixels
+                probingExposure, adjustingZoom, exposureRevision) to pixels
         } catch (_: Exception) {
             main.execute {
                 if (request == epoch.get()) onError("无法读取相机画面，请重新打开相机。")

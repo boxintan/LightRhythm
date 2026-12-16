@@ -1,5 +1,6 @@
 package com.example.lightrhythm.restoration
 
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.tanh
 
@@ -8,6 +9,7 @@ internal data class BandDecision(val probability: Float, val gain: Float, val co
 /** Tiny supervised candidate classifier + conditional gain regressor. A null result
  * means keep the existing correction, never blank or reuse a previous frame. */
 internal object BandPolicy {
+    private const val MIN_REGRESSED_GAIN = .80f
     const val MAX_GAIN = 1.18f
 
     private fun dense(x: FloatArray, weights: FloatArray, bias: FloatArray): FloatArray {
@@ -34,9 +36,12 @@ internal object BandPolicy {
         val logits = dense(second, BandWeights.w3, BandWeights.b3)
         if (logits.any { !it.isFinite() }) return null
         val probability = 1f / (1f + exp(-logits[0]))
-        val extra = (MAX_GAIN - 1f) / (1f + exp(-logits[1]))
-        // Around an undecided prediction (0.45–0.55) preserve the old correction.
-        val gain = ramp(probability, .03f, .45f) + ramp(probability, .55f, .90f) * extra
+        // A real band can overlap a tinted header. Confidence alone does not mean
+        // we should boost it. Ease in either direction away from the baseline.
+        val target = MIN_REGRESSED_GAIN + (MAX_GAIN - MIN_REGRESSED_GAIN) / (1f + exp(-logits[1]))
+        val delta = target - 1f
+        val adjustment = delta * ramp(abs(delta), .03f, .12f)
+        val gain = ramp(probability, .03f, .45f) + ramp(probability, .55f, .90f) * adjustment
         return BandDecision(probability, gain.coerceIn(0f, MAX_GAIN), columns)
     }
 }
@@ -48,18 +53,22 @@ internal class BandGainHistory {
     private var lastTime = 0L
     private var lastStream = -1L
     private var lastRevision = -1L
+    private var lastExposureRevision = -1L
 
-    fun update(current: BandDecision?, timestamp: Long, stream: Long, revision: Long): Float {
+    fun update(
+        current: BandDecision?, timestamp: Long, stream: Long, revision: Long, exposureRevision: Long,
+    ): Float {
         val prior = previous
         val elapsed = timestamp - lastTime
         val value = if (current != null && prior != null && current.columns == prior.columns &&
-            stream == lastStream && revision == lastRevision && elapsed in 1..120_000_000L &&
-            kotlin.math.abs(current.gain - prior.gain) < .35f) {
+            stream == lastStream && revision == lastRevision && exposureRevision == lastExposureRevision &&
+            elapsed in 1..120_000_000L && abs(current.gain - prior.gain) < .35f) {
             val carry = exp(-elapsed.toFloat() / 65_000_000f)
             current.copy(gain = current.gain + carry * (prior.gain - current.gain))
         } else current
         lastStream = stream
         lastRevision = revision
+        lastExposureRevision = exposureRevision
         lastTime = timestamp
         previous = value
         return value?.gain ?: 1f

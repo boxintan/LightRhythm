@@ -4,7 +4,7 @@ import java.util.stream.IntStream
 
 /** Per-frame chroma error versus the known clean slide is E(g) = base + 2*g*cross + g*g*power.
  * Include non-candidates in totals. No inferred or hand-tuned labels from the old algorithm. */
-private fun example(seed: Int): String {
+private fun example(seed: Int, audit: Boolean): String {
     val scene = syntheticScene(seed)
     val plan = analyzeRestoration(
         scene.pixels, scene.width, scene.height, RestorationMode.AUTO, null,
@@ -38,12 +38,37 @@ private fun example(seed: Int): String {
     }
     val n = input.y.size
     val columns = color?.columns
+    if (audit) {
+        // Measure the exact Float policy shipped to Android, including no-candidate frames.
+        val decision = color?.let { BandPolicy.predict(it.features, it.columns) }
+        val gain = decision?.gain?.toDouble() ?: 1.0
+        fun error(scale: Double) = (base + 2 * cross * scale + power * scale * scale) / n
+        val original = error(1.0)
+        val assisted = error(gain)
+        val reason = when {
+            color == null -> "no_candidate"
+            decision == null -> "no_features"
+            assisted < original -> "improved"
+            assisted == original -> "unchanged"
+            !scene.banded -> "clean_regression"
+            columns != scene.columns -> "wrong_axis"
+            gain > 1.0 -> "overcorrected"
+            else -> "overattenuated"
+        }
+        fun axis(columns: Boolean) = if (columns) "cols" else "rows"
+        return listOf(seed, scene.kind, if (scene.banded) axis(scene.columns) else "clean",
+            columns?.let(::axis) ?: "-", decision?.probability ?: "-", gain,
+            if (power > 0) -cross / power else "-", base / n, original, assisted, reason).joinToString("\t")
+    }
     return listOf(seed, scene.kind, if (scene.banded) 1 else 0, scene.columns, columns,
         base/n, cross/n, power/n, color?.features?.joinToString("\t") ?: "-").joinToString("\t")
 }
 
 fun main(args: Array<String>) {
-    val count = args.single().toInt()
-    require(count > 0)
-    IntStream.range(0, count).parallel().mapToObj(::example).forEachOrdered(::println)
+    val audit = args.first() == "--audit"
+    val start = if (audit) args[1].toInt() else 0
+    val end = args.last().toInt()
+    require(start >= 0 && end > start)
+    if (audit) println("seed\tkind\ttruth\tcandidate\tprobability\tgain\toptimal_gain\tinput_mse\ta_mse\tb_mse\tresult")
+    IntStream.range(start, end).parallel().mapToObj { example(it, audit) }.forEachOrdered(::println)
 }

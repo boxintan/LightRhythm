@@ -24,13 +24,47 @@ class VividBandTrackerTest {
         return pixels
     }
 
-    private fun feed(pixels: IntArray, revision: Long = 1): VividPreview? {
+    private fun feed(pixels: IntArray, revision: Long = 1, exposureRevision: Long = 0): VividPreview? {
         time += 33_000_000L
-        return tracker.update(pixels, width, height, time, revision)
+        return tracker.update(pixels, width, height, time, revision, exposureRevision)
     }
 
     @Test fun staticRainbowAndSingleSlideCutAreNotMotion() {
         repeat(9) { assertNull(feed(frame(if (it < 4) 0.0 else 1.6))) }
+    }
+
+    @Test fun slowMovingRainbowBuildsEvidenceWithoutCountingStationaryJitter() {
+        repeat(12) { assertNull(feed(frame(if (it % 2 == 0) .12 else -.12))) }
+        tracker.reset()
+        // Net displacement can exceed the threshold even though the last step reverses.
+        for (phase in listOf(0.0, .24, .48, .37)) assertNull(feed(frame(phase)))
+        for (step in listOf(.18, -.18)) {
+            tracker.reset()
+            repeat(3) { assertNull(feed(frame(it * step))) }
+            for (i in 3 until 18) assertTrue("Missing slow drift at $i, step $step", feed(frame(i * step)) != null)
+        }
+    }
+
+    @Test fun animatedInsetOnAStaticRainbowIsNotProjectorMotion() {
+        val background = frame(0.0)
+        repeat(10) { index ->
+            val pixels = background.copyOf()
+            val inset = frame(if (index % 2 == 0) .4 else -.4)
+            for (y in 42 until 198) {
+                val start = y * width + 128
+                inset.copyInto(pixels, start, start, start + 64)
+            }
+            assertNull(feed(pixels))
+        }
+    }
+
+    @Test fun shutterChangesAndLongGapsRequireFreshEvidence() {
+        repeat(5) { assertNull(feed(frame(it * 1.3), exposureRevision = it.toLong())) }
+        assertNull(feed(frame(6.5), exposureRevision = 4L))
+        assertTrue(feed(frame(7.8), exposureRevision = 4L) != null)
+        time += 150_000_000L
+        assertNull(feed(frame(9.1), exposureRevision = 4L))
+        assertNull(feed(frame(10.4), exposureRevision = 4L))
     }
 
     @Test fun solidColorFlashesAndSubtleTintAreNotVividBands() {
