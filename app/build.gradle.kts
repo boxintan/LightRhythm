@@ -16,6 +16,7 @@ android {
     defaultConfig {
         applicationId = "com.example.lightrhythm"
         manifestPlaceholders["launcherLabel"] = "@string/app_name"
+        buildConfigField("boolean", "BAND_MODEL_LAB", "false")
         minSdk = 26
         targetSdk = 37
         // CI builds increase monotonically so phones can install them as updates.
@@ -67,6 +68,11 @@ android {
                 providers.gradleProperty("detectionVerification").orNull == "true" -> {
                     applicationIdSuffix = ".detectiontest"
                     manifestPlaceholders["launcherLabel"] = "光律联调版"
+                }
+                providers.gradleProperty("bandModelLab").orNull == "true" -> {
+                    applicationIdSuffix = ".bandlab"
+                    manifestPlaceholders["launcherLabel"] = "光律彩带实验版"
+                    buildConfigField("boolean", "BAND_MODEL_LAB", "true")
                 }
             }
         }

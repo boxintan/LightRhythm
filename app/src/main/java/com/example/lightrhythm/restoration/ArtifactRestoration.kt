@@ -132,13 +132,14 @@ internal fun analyzeRestoration(
     pixels: IntArray, width: Int, height: Int, mode: RestorationMode,
     region: ((Float, Float) -> Float)?, allowLuma: Boolean, moireEvidence: Boolean,
     analysisLimit: Int, lumaAcrossColumns: Boolean, colorAcrossColumns: Boolean,
+    collectBandFeatures: Boolean = false,
 ): RestorationPlan? {
     val image = AnalysisImage.create(pixels, width, height, analysisLimit, region)
     val planes = mode == RestorationMode.AUTO
     val surface = if (image.hasChroma && mode != RestorationMode.LUMA_BANDS) image.surface() else null
     val bandColor = if (surface != null && (planes || mode == RestorationMode.COLOR_BANDS)) {
-        image.colorBands(surface, columns = false) ?:
-            if (colorAcrossColumns) image.colorBands(surface, columns = true) else null
+        image.colorBands(surface, columns = false, collectFeatures = collectBandFeatures) ?:
+            if (colorAcrossColumns) image.colorBands(surface, columns = true, collectFeatures = collectBandFeatures) else null
     } else null
     val luma = if ((planes || mode == RestorationMode.LUMA_BANDS) && allowLuma) {
         image.lumaBands(lumaAcrossColumns, requireTextureDiversity = planes)

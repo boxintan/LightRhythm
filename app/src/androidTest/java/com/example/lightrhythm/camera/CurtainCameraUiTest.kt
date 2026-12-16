@@ -49,6 +49,31 @@ class CurtainCameraUiTest {
     private fun hasText(text: String): Boolean =
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 
+    @Test fun bandModelComparisonFollowsRepairPreviewOnlyInLabBuild() {
+        compose.waitUntil(30_000) { hasText("手动调框") }
+        val baseline = compose.onNodeWithText("A 原算法")
+        val assisted = compose.onNodeWithText("B AI 辅助")
+        if (!compose.activity.packageName.endsWith(".bandlab")) {
+            baseline.assertDoesNotExist()
+            assisted.assertDoesNotExist()
+            return
+        }
+
+        val preview = compose.onNodeWithContentDescription("修复预览")
+        preview.assertIsOn()
+        assisted.assertIsEnabled().assertIsSelected()
+        baseline.performScrollTo().assertIsNotSelected().performClick().assertIsSelected()
+        assisted.assertIsNotSelected()
+
+        preview.performScrollTo().performClick().assertIsOff()
+        baseline.assertIsNotEnabled()
+        assisted.assertIsNotEnabled()
+        preview.performClick().assertIsOn()
+        baseline.assertIsEnabled().assertIsSelected()
+        assisted.performScrollTo().assertIsEnabled().performClick().assertIsSelected()
+        baseline.assertIsNotSelected()
+    }
+
     @Test fun cameraZoomCanUseShortcutsAndPinch() {
         compose.waitUntil(30_000) { hasText("手动调框") }
         assumeTrue("The camera has a 2× zoom shortcut", hasText("2×"))

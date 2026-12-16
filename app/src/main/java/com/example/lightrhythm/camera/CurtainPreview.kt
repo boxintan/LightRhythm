@@ -6,6 +6,7 @@ import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.os.SystemClock
 import android.util.Log
+import com.example.lightrhythm.BuildConfig
 import com.example.lightrhythm.restoration.PreviewRestoration
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -20,10 +21,11 @@ internal class CurtainPreview(context: Context, onError: () -> Unit) : GLSurface
     private val revision = AtomicLong()
     @Volatile var showsCorrection = true
         private set
+    @Volatile private var bandModelSelected = BuildConfig.BAND_MODEL_LAB
 
     init {
         setEGLContextClientVersion(3)
-        setRenderer(PreviewRenderer(latest, revision, { showsCorrection }, onError))
+        setRenderer(PreviewRenderer(latest, revision, { showsCorrection }, { bandModelSelected }, onError))
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
@@ -41,11 +43,19 @@ internal class CurtainPreview(context: Context, onError: () -> Unit) : GLSurface
         showsCorrection = value
         requestRender()
     }
+
+    fun showBandModel(value: Boolean) {
+        if (!BuildConfig.BAND_MODEL_LAB || bandModelSelected == value) return
+        bandModelSelected = value
+        requestRender()
+    }
 }
 
 internal const val PREVIEW_BUDGET_NANOS = 150_000_000L
 
-internal data class RestoredPreview(val frameId: Long, val maps: PreviewRestoration)
+internal data class RestoredPreview(
+    val frameId: Long, val maps: PreviewRestoration, val modelGain: Float = maps.bandDecision?.gain ?: 1f,
+)
 
 internal data class CurtainDisplayFrame(
     val frame: CameraFrame,
@@ -66,10 +76,11 @@ internal data class CurtainDisplayFrame(
             value.matches(frame.id, frame.geometry.height)
 }
 
-private class PreviewRenderer(
+internal class PreviewRenderer(
     private val latest: AtomicReference<CurtainDisplayFrame?>,
     private val revision: AtomicLong,
     private val corrected: () -> Boolean,
+    private val bandModelSelected: () -> Boolean,
     private val onError: () -> Unit,
 ) : GLSurfaceView.Renderer {
     private val vertices = ByteBuffer.allocateDirect(8 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
@@ -170,7 +181,7 @@ private class PreviewRenderer(
         glUniform1i(uniform("gainMap"), 1)
         glUniform1i(uniform("repairMode"), if (restored == null) 0 else if (restored.moire) 2 else 1)
         if (correction != null) bindCorrection(frame, correction)
-        if (restored != null) bindRestoration(frame.id, restored)
+        if (restored != null) bindRestoration(frame.id, restored, displayFrame.restored?.modelGain ?: 1f)
         if (correction != null || restored?.hasRegion == true) bindRegion(displayFrame.region)
         glUniform1i(uniform("rotation"), geometry.rotation / 90)
         glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer[0])
@@ -194,12 +205,15 @@ private class PreviewRenderer(
         glUniform1f(uniform("rows"), frame.geometry.height.toFloat())
     }
 
-    private fun bindRestoration(frameId: Long, maps: PreviewRestoration) {
+    private fun bindRestoration(frameId: Long, maps: PreviewRestoration, modelGain: Float) {
         glUniform1i(uniform("colorMap"), 2)
         glUniform1i(uniform("detailMap"), 3)
         glUniform1f(uniform("threshold"), maps.threshold)
         glUniform1i(uniform("hasRegion"), if (maps.hasRegion) 1 else 0)
         glUniform1i(uniform("hasDetail"), if (maps.detailMap != null) 1 else 0)
+        // A/B shares the same maps and exposure. Rebind the gain even on a redraw of this frame.
+        val scale = if (bandModelSelected() && maps.bandDecision != null) modelGain else 1f
+        glUniform1f(uniform("bandScale"), scale)
         if (uploadedMapsId == frameId) return
         uploadMap(2, maps.colorMap, maps.width, maps.height)
         maps.detailMap?.let { uploadMap(3, it, maps.width, maps.height) }
@@ -296,6 +310,7 @@ private class PreviewRenderer(
             uniform bool hasRegion;
             uniform bool hasDetail;
             uniform float threshold;
+            uniform float bandScale;
             uniform int rotation;
             uniform vec2 corners[4];
             uniform float rows;
@@ -348,7 +363,8 @@ private class PreviewRenderer(
                 } else {
                     weight = profile.z * ramp(y, threshold - 48.0, threshold - 12.0)
                         * (1.0 - ramp(saturation, 72.0, 134.0));
-                    changeY += profile.w * weight;
+                    delta *= bandScale;
+                    changeY += profile.w * weight * min(1.0, bandScale);
                 }
                 delta *= weight;
                 if (max(abs(changeY), max(abs(delta.x), abs(delta.y))) < 0.45) return original;

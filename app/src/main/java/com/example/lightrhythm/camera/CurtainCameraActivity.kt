@@ -23,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,11 +41,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.example.lightrhythm.BuildConfig
 import com.example.lightrhythm.model.RealtimeDetectionStatus
+import com.example.lightrhythm.restoration.BandGainHistory
 import com.example.lightrhythm.restoration.PreviewRestoration
 import com.example.lightrhythm.rhythmBackground
 import com.example.lightrhythm.ui.theme.LightRhythmTheme
@@ -71,6 +75,7 @@ class CurtainCameraActivity : ComponentActivity() {
     private var automaticRegion by mutableStateOf<CurtainRegion?>(null)
     private var editingRegion by mutableStateOf(false)
     private var showCorrected by mutableStateOf(true)
+    private var bandModelSelected by mutableStateOf(BuildConfig.BAND_MODEL_LAB)
     private var detectionMessage by mutableStateOf(SEARCHING)
     private var lumaMessage by mutableStateOf<String?>(null)
     private var colorMessage by mutableStateOf<String?>(null)
@@ -78,6 +83,7 @@ class CurtainCameraActivity : ComponentActivity() {
     private var neutralSource by mutableStateOf(false)
     private var antiFlicker by mutableStateOf(AntiFlickerStatus(AntiFlickerState.UNAVAILABLE))
     private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
+    private val bandHistory = BandGainHistory()
     private var analyzedStream = -1L // Camera worker only
     private var lastPostedStatus: String? = null
     private var lastPostedLumaStatus: String? = null
@@ -106,6 +112,10 @@ class CurtainCameraActivity : ComponentActivity() {
             manualRegion = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
         }
         neutralSource = savedInstanceState?.getBoolean("neutralSource") == true
+        if (BuildConfig.BAND_MODEL_LAB) {
+            bandModelSelected = savedInstanceState?.getBoolean("bandModelSelected", true) ?: true
+            preview?.showBandModel(bandModelSelected)
+        }
         preferredZoom = savedInstanceState?.getFloat("zoomRatio", 1f) ?: 1f
         refreshFrameRegion()
         session = CurtainCameraSession(
@@ -158,6 +168,7 @@ class CurtainCameraActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("neutralSource", neutralSource)
+        if (BuildConfig.BAND_MODEL_LAB) outState.putBoolean("bandModelSelected", bandModelSelected)
         outState.putFloat("zoomRatio", preferredZoom)
         manualRegion?.let { region ->
             outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
@@ -236,20 +247,25 @@ class CurtainCameraActivity : ComponentActivity() {
         val restored = if (settings.editing || pixels == null || preview?.showsCorrection != true ||
             SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS) null else try {
             PreviewRestoration.estimate(pixels, frame.geometry.width, frame.geometry.height,
-                sensorRegion?.let { it::weight }, hasLumaEvidence, moireEvidence?.isSuspected == true)
+                sensorRegion?.let { it::weight }, hasLumaEvidence, moireEvidence?.isSuspected == true,
+                useBandModel = BuildConfig.BAND_MODEL_LAB)
         } catch (_: Exception) { null }
         if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) {
             return
         }
         val overdue = SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS
         val fixed = restored.takeUnless { overdue }
+        val modelGain = if (BuildConfig.BAND_MODEL_LAB) bandHistory.update(
+            fixed?.bandDecision, frame.timestampNanos, selection.streamId, settings.revision,
+        ) else 1f
         val uprightRegion = sensorRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
         preview?.show(CurtainDisplayFrame(frame, settings.revision, sensorRegion ?: CurtainRegion.Default,
-            correction = null, restored = fixed?.let { RestoredPreview(frame.id, it) }))
+            correction = null, restored = fixed?.let { RestoredPreview(frame.id, it, modelGain) }))
         val message = when {
             frame.adjustingZoom -> "变焦后正在重新检测"
             frame.probingExposure -> "正在比较不同快门下的横纹"
             settings.editing -> "正在调整修复范围"
+            fixed?.bandDecision != null -> "本帧检测到彩带候选，已计算 AI 修复强度"
             fixed != null -> "本帧已校正${fixed.label}"
             overdue -> "当前帧校正超时，显示原画面"
             else -> "正在分析干扰，显示原画面"
@@ -368,6 +384,9 @@ class CurtainCameraActivity : ComponentActivity() {
                 ),
                 colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
             ) { Text("返回") }
+            if (BuildConfig.BAND_MODEL_LAB) {
+                BandModelSelector(Modifier.align(Alignment.TopEnd).padding(start = 84.dp, end = 8.dp, top = 8.dp))
+            }
             val failure = error ?: captureModel.message
             if (!authorized || failure != null) {
                 Surface(
@@ -384,6 +403,31 @@ class CurtainCameraActivity : ComponentActivity() {
                             Button(onClick = ::openCamera) { Text("重新打开相机") }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun BandModelSelector(modifier: Modifier = Modifier) {
+        Surface(modifier, shape = CircleShape, color = Color(0xE60B1018)) {
+            Row(Modifier.widthIn(max = 200.dp).padding(horizontal = 4.dp).selectableGroup()) {
+                for (assisted in listOf(false, true)) {
+                    val active = assisted == bandModelSelected
+                    TextButton(
+                        onClick = {
+                            bandModelSelected = assisted
+                            preview?.showBandModel(assisted)
+                        },
+                        enabled = ready && showCorrected && !editingRegion && !captureModel.takingPhoto,
+                        modifier = Modifier.weight(1f).semantics { selected = active },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor = if (active) Color(0xFFCEE5FF) else Color.Transparent,
+                            contentColor = if (active) Color(0xFF0B223B) else Color.White,
+                            disabledContentColor = Color.White.copy(alpha = .5f),
+                        ),
+                    ) { Text(if (assisted) "B AI 辅助" else "A 原算法") }
                 }
             }
         }
@@ -492,6 +536,7 @@ class CurtainCameraActivity : ComponentActivity() {
             }
             if (geometry != null) {
                 val scanning = antiFlicker.state == AntiFlickerState.SCANNING
+                if (BuildConfig.BAND_MODEL_LAB) BandModelSelector()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = ::takePhoto,
                         enabled = canTakePhoto()) {

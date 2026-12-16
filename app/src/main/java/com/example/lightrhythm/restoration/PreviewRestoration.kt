@@ -10,6 +10,7 @@ internal class PreviewRestoration(
     val moire: Boolean,
     val modes: List<RestorationMode>,
     val hasRegion: Boolean,
+    val bandDecision: BandDecision? = null,
 ) {
     val label: String get() = modes.joinToString("、") { it.title }
 
@@ -19,12 +20,16 @@ internal class PreviewRestoration(
         fun estimate(
             pixels: IntArray, width: Int, height: Int,
             region: ((Float, Float) -> Float)?, allowLuma: Boolean, moireEvidence: Boolean,
+            useBandModel: Boolean = false,
         ): PreviewRestoration? {
             if (minOf(width, height) < 48) return null
             val (image, color, luma, moire, modes, colorWeight) = analyzeRestoration(
                 pixels, width, height, RestorationMode.AUTO, region, allowLuma, moireEvidence,
                 ANALYSIS_LIMIT, lumaAcrossColumns = false, colorAcrossColumns = true,
+                collectBandFeatures = useBandModel,
             ) ?: return null
+            val decision = if (!useBandModel || color == null || moire != null) null else
+                BandPolicy.predict(color.features, color.columns)
             val mask = moire?.surface ?: colorWeight
             val blue = moire?.blue ?: color?.blue
             val red = moire?.red ?: color?.red
@@ -49,7 +54,7 @@ internal class PreviewRestoration(
                 }
             }
             return PreviewRestoration(image.width, image.height, colorMap, detailMap,
-                image.surfaceThreshold, moire != null, modes, region != null)
+                image.surfaceThreshold, moire != null, modes, region != null, decision)
         }
     }
 }

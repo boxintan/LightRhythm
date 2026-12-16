@@ -11,13 +11,16 @@ import kotlin.math.sqrt
 
 internal data class ColorBandCorrection(
     val blue: FloatArray, val red: FloatArray, val luma: FloatArray?, val columns: Boolean,
+    val features: FloatArray? = null,
 )
 internal data class LumaCorrection(val gains: FloatArray, val columns: Boolean, val score: Float)
 
 private const val STRIPS = 5
 
 /** Nonperiodic, dominant-surface band model inspired by Flicker Suppressor (Apache-2.0). */
-internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): ColorBandCorrection? {
+internal fun AnalysisImage.colorBands(
+    surface: BooleanArray, columns: Boolean, collectFeatures: Boolean = false,
+): ColorBandCorrection? {
     if (surface.count { it } < y.size / 8) return null
     val alongCount = if (columns) width else height
     val acrossCount = if (columns) height else width
@@ -151,7 +154,8 @@ internal fun AnalysisImage.colorBands(surface: BooleanArray, columns: Boolean): 
         val amount = (lumaCorrelation * rms(merged[2], valid) / rms(strongest, valid)).coerceIn(-.6f, .6f)
         FloatArray(alongCount) { -(strongest[it] * amount).coerceIn(-10f, 10f) * .82f }
     } else null
-    return ColorBandCorrection(correctionPlane(0, 43f), correctionPlane(1, 37f), luma, columns)
+    return ColorBandCorrection(correctionPlane(0, 43f), correctionPlane(1, 37f), luma, columns,
+        if (collectFeatures) bandFeatures(profiles, valid, merged) else null)
 }
 
 internal fun AnalysisImage.lumaBands(acrossColumns: Boolean, requireTextureDiversity: Boolean): LumaCorrection? {

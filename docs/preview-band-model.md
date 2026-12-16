@@ -1,0 +1,82 @@
+# 光律端侧彩带模型 · 接手与验证
+
+实验分支为 `feature/preview-band-net`，从主线 `28ee391` 开始。开发者可先直接构建，训练好的权重已随源码保存。模型在快门前判断现有算法找到的彩带是否可信，并调节 GPU 的修复强度。它不生成文字或图片，不调用云服务，不需要 API Key。
+
+## 1. 获取和运行
+
+先按项目要求装好 Android Studio、Android SDK 37 和 JDK。建议用 Android Studio 自带的 JBR，设置 `JAVA_HOME` 与 `ANDROID_HOME` 或在本机的 `local.properties` 中配置 SDK 路径。以下命令从仓库根目录执行，Windows 可用 `gradlew.bat` 和 `python`。
+
+```sh
+git fetch origin feature/preview-band-net
+git switch feature/preview-band-net
+./gradlew -PbandModelLab=true :app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest
+adb devices -l
+adb -s SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+将 SERIAL 换成目标设备序列号。桌面名称为「光律彩带实验版」，包名为 `com.example.lightrhythm.bandlab`，可与正式版共存。请勿同时指定 teamPreview 或 detectionVerification。普通构建和 release 关闭模型。
+
+打开「实时修复」，对准投影，等自动快门比较结束。保持构图，切换右上角 A 原算法和 B AI 辅助。B 是默认选项。切换只改变绘制时使用的系数，不重启自动曝光、不重新定位。两个选项共用候选、修复图和推理开销，适合比较画面。比较性能时应另装未开启实验参数的构建。开发者模式中关闭「修复预览」可查看所选快门的未校正画面。
+
+**范围** 仅覆盖实时取景。相册、拍照原始 JPEG、拍后「进一步修复」、自动快门和摩尔纹模块仍按原流程工作。拍后图不一定等于取景截图。原算法漏检时模型不会凭空修复。
+
+## 2. 找到代码
+
+- `camera/CurtainCameraActivity.kt` 从当前帧调用 `PreviewRestoration.estimate`。旧 `CurtainStrengthPolicy` 没有接到这条预览路径上。
+- `restoration/ArtifactRestoration.kt` 和 `RowBandRestoration.kt` 在长边最多 256 的分析图上先检查行方向，再尝试列方向。候选来自画面的五个分区。
+- `restoration/BandFeatures.kt` 从原始和去趋势的轨迹提取 12 个统计量，包含色度能量、峰值比、通道相关性、突变与平滑程度。突变有助于区分彩色表头和缓变彩带。
+- `restoration/BandPolicy.kt` 和 `BandWeights.kt` 实现两层 tanh 隐藏层和两个 sigmoid 输出的全连接网络。结构为 12 → 16 → 8 → 2，共 362 个可学习参数，另有 24 个标准化常数。第一项估计当前轴上的干扰可信度，第二项估计可额外补偿的幅度。可信度分数未经真实设备校准。
+- 可信度在 0.45 到 0.55 时维持原值。低于 0.45 时渐弱，最低为零。超过 0.55 后渐进增加，最多为原值的 1.18 倍。特征缺失或非有限数回退到原值。只平滑相邻帧的强度，方向、流、选区版本或时间不连续就丢弃历史，不混合文字像素。
+- `camera/CurtainPreview.kt` 在 GL 纹理复用前更新 bandScale。只缩放彩带色差，对同一波形带来的亮度补偿只减不增。保留独立明暗修复、区域保护、帧号和 150 ms 过期检查。
+
+## 3. 从头训练和离线回放
+
+已验证使用本机 Python 3.14、NumPy 2.5.1 和项目 Gradle 9.6.0 自带 Kotlin 编译器。先运行 `./gradlew --version` 获取发行包。训练可在 CPU 上完成，无需私有照片、深度学习运行库或网络推理。
+
+```sh
+python3 -m pip install numpy
+python3 tools/preview-band/run.py train --test
+python3 tools/preview-band/run.py replay /path/to/landscape.jpg /path/to/portrait.jpg
+```
+
+训练命令把数据和新权重写入忽略提交的 `build/preview-band/`，不改源码。首次复现最后一行应显示与应用权重是否一致。不同数学库可能有浮点差异。回放使用应用源码中的权重。要替换模型，先检查验证集，再手动复制新 BandWeights.kt 到 `app/src/main/java/com/example/lightrhythm/restoration/`，对照训练打印的 seed 0 输出更新数值一致性测试并重跑全部验证。不要仅为通过测试修改期望值。
+
+训练工具位于 `tools/preview-band/`。SyntheticScenes.kt 生成同一场景的干净参考与退化版，共用文本、表格、彩色底纹、透视、照明与噪声。MakeExamples.kt 复用应用的候选和特征计算。train.py 使用 Adam 优化二分类交叉熵和条件强度回归损失。正标签要求存在合成干扰且候选方向正确。强度目标取相对于干净参考的最小二乘色差系数，限制到 1 至 1.18。关闭额外增强与减弱原修复是两个不同决策。
+
+种子 0–6999 用于训练，其中 5279 个候选进入网络。7000–8499 用于选轮次，1114 个候选参与，选择第 77 轮。8500–9999 为留出测试，后续若据此调参，应另建独立测试集。每个种子独立生成底图，但所有分组共用同一生成器，不能代表未知投影仪。
+
+## 4. 当前证据与局限
+
+下表计算蓝、红两路色差相对干净参考的均方根误差，越低越好。包含未触发的场景，未触发彩带时该项沿用输入。此代理指标忽略最终像素裁剪、摩尔纹与时序处理，不等于成片画质。
+
+| 留出合成场景 | 数量 | 原始输入 | A | B | B 改善 / 变差 / 持平 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 有彩带 | 757 | 18.8765 | 13.0066 | 12.5774 | 498 / 166 / 93 |
+| 无彩带 | 743 | 0 | 5.3762 | 0.1642 | 470 / 0 / 273 |
+
+四张课堂实拍参与过方案选择，只用作开发回放。ReplayPreview.kt 使用同一亮区掩码，计算行或列色度中位数去除线性趋势后的 RMS。以下只列彩带方向，指标也会受到原有底色影响，不能推导真实准确率。回放按文件像素存储方向读图，不执行 EXIF 旋转、CameraX 曝光搜索、区域跟踪或帧间平滑。
+
+| 场景 | 方向 | 输入 | A | B |
+| --- | --- | ---: | ---: | ---: |
+| 网页 | 行 | 14.31 | 2.59 | 2.50 |
+| 缓存例题 | 行 | 17.31 | 3.28 | 2.61 |
+| 另一张横拍课件 | 行 | 13.94 | 2.90 | 2.83 |
+| 竖拍指令课件 | 列 | 15.93 | 1.67 | 0.93 |
+
+高饱和彩虹录屏的 85 帧全幅静态回放均没有普通彩带候选，83 帧直通、2 帧进入摩尔纹。该视频含相机界面，不能当成 85 个独立场景。当前重点风险是极强彩带漏检、静态渐变误修和部分已检出样本被过度增强。不要全局取消饱和度保护。
+
+实验包本机 JVM 测试 302 通过、7 项构建配置相关测试跳过。Android API 37 只读模拟器上 GPU 像素读回、A/B 开关与 4 项渲染用例共 6 项复测通过。首轮并行训练时拍后精修有一次 15 秒超时，单独复测通过，未放宽超时。GPU 测试注入固定系数，网络输出另有 Kotlin 与 Python 一致性用例。尚无 iQOO 13 真机性能结论。
+
+```sh
+adb -s SERIAL install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s SERIAL shell pm grant com.example.lightrhythm.bandlab android.permission.CAMERA
+adb -s SERIAL shell am instrument -w -e class 'com.example.lightrhythm.camera.BandModelGpuTest,com.example.lightrhythm.camera.CurtainCameraUiTest#bandModelComparisonFollowsRepairPreviewOnlyInLabBuild,com.example.lightrhythm.camera.CurtainRenderingTest' com.example.lightrhythm.bandlab.test/androidx.test.runner.AndroidJUnitRunner
+adb -s SERIAL logcat -s CurtainPreview
+```
+
+## 5. 接下来怎么验收
+
+1. 在 iQOO 13 和另一间教室各录同一页课件的横拍与竖拍。保持位置，先拍强、弱彩带和无干扰参考，再拍带蓝色表头、渐变和密集数字的正常课件。每段约 5–10 秒，保留实际曝光时间。按投影设备和拍摄场次划分数据，不能拆相邻帧跨训练和测试。
+2. 固定取景切换 A/B，记录文字和表格是否失色、彩带残留、帧间跳变。另对普通版和实验版分别采集 fps、frameToDrawP95Ms、correctedFrames 和连续运行发热。日志中的 correctedFrames 代表送入修复路径的帧数，不保证输出像素改变。
+3. 优先回放 166 个退化场景，按照漏检、错误方向与增强过度拆开定位。考虑只在幕布范围稳定且有跨帧证据时增加高饱和通道。保留自然彩虹渐变和静止彩色表格反例，再决定是否默认启用。
+4. 本地照片和视频存放于 `datasets/local/`，报告放在 `build/`。不提交私人素材、密钥或 APK。新版本只推送功能分支，验收后再决定合并。
