@@ -74,6 +74,8 @@ python3 tools/preview-band/run.py vivid /path/to/clip/frame-*.jpg
 
 旧版 166 个退化中，161 个增强过强，4 个减弱过多，1 个方向错误。逐种子对照，新版让这 166 个中的 103 个优于 A，17 个与 A 持平，46 个仍差于 A。另有 17 个新增退化，合计 63 个。旧组无彩带 RMS 从 0.1642 升到 0.5352，须继续保护原始底色。新组 104 个退化中，71 个增强过强，31 个减弱过多，2 个方向错误。新组另有 137 个有彩带场景没有候选，增益模型无法处理。
 
+**优先复现的样本**　旧组无彩带场景中，种子 9281（sections）占新 B 该组 MSE 总和的 63.1%。运行 `python tools/preview-band/run.py audit --start 9281 --end 9282` 可查到置信度约 0.704、增益约 0.915。新组无彩带场景中，11814、11331、10556 均为 split，合计占新 B 该组 MSE 总和约 87%。新组有彩带场景中，增强过强可先查 10391、11968、11997，减弱过多可先查 11343、10791、11941。按相对 A 增加的 MSE 排序选取，不应按种子硬编码策略。
+
 **本轮本地实拍回放**　单张课堂投影的列色度 RMS 为输入 10.2181、A 2.2404、旧 B 2.0946、新 B 2.2034。新 B 增益 1.0106，比旧 B 保守，主轴残留高于旧 B。另一轴 A 为 4.4185，新 B 为 4.4356。照片没有干净参考，单帧不能证明时序效果。私人照片不入库。
 
 **本轮时序回归**　320×240 合成画面，每帧 33 ms，彩带为 1.4 周期、幅度 68 的正弦波。每帧相位变化 +0.18 或 −0.18 rad 时，两方向触发量分别从 0/18 到 15/18。1.3 rad 快移均为 16/18。固定彩虹背景中央 64 像素宽动画的误触发从 8/10 降到 0/10。往返抖动和单次翻页分别保持 0/12、0/9。触发数含预热帧，仅用于核对跟踪逻辑。
@@ -95,7 +97,7 @@ python3 tools/preview-band/run.py vivid /path/to/clip/frame-*.jpg
 
 ### 本轮构建和测试
 
-实验包 `assembleDebug` 和 `assembleDebugAndroidTest` 通过，JVM 测试 310 通过、7 跳过、0 失败。`lintDebug` 报告 25 项警告、0 错误。API 35 模拟器上 GPU 像素读回、A/B 开关与 4 项渲染用例共 6 项通过。GPU 测试注入固定系数，网络输出另有 Kotlin 与 Python 一致性用例。尚无 iQOO 13 真机性能结论。
+实验包 `assembleDebug` 和 `assembleDebugAndroidTest` 通过，JVM 测试 310 通过、7 跳过、0 失败。`lintDebug` 报告 25 项警告、0 错误。未启用实验参数的普通版 JVM 测试 317 项全部通过。API 35 模拟器上 GPU 像素读回、A/B 开关与 4 项渲染用例共 6 项通过。GPU 测试注入固定系数，网络输出另有 Kotlin 与 Python 一致性用例。尚无 iQOO 13 真机性能结论。
 
 ```sh
 adb -s SERIAL install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
