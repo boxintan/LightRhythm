@@ -40,7 +40,16 @@ internal fun AnalysisImage.previewBands(surface: BooleanArray): ColorBandCorrect
     val weakRows = rows != null && rows.confidence < MIN_BAND_CONFIDENCE
     val cols = if (rows == null || weakRows) bandCandidate(surface, columns = true, recover = true) else null
     if (cols != null && !cols.needsConfirmation &&
-        (rows == null || cols.confidence >= STRONG_BAND_CONFIDENCE)) return cols.build()
+        (rows == null || cols.confidence >= STRONG_BAND_CONFIDENCE)) {
+        // A hard fill boundary can dominate the column medians but yield
+        // almost no gain. Keep the original unless matched pixels agree strongly.
+        if (cols.confidence < MIN_SMOOTH_CONFIDENCE) {
+            val matched = bandCandidate(surface, columns = true, recover = true, paired = true)
+            if (matched != null && matched.smoothReversal &&
+                matched.confidence >= STRONG_BAND_CONFIDENCE) return matched.build()
+        }
+        return cols.build()
+    }
     // A header can score highly on medians but vanish on matched pairs.
     // Keep an active row map if the same evidence supports it on both axes.
     val alternate = bandCandidate(surface, columns = true, recover = true, paired = true)
@@ -235,8 +244,12 @@ private fun AnalysisImage.bandCandidate(
     }
     // Most motion must cancel over the scan. Limit both the single biggest
     // transition and the typical step so a series of cell edges cannot win.
-    val smoothReversal = paired && drift < .30f && features != null && features[BAND_JUMP_RATIO] < .5f &&
-        features[BAND_SHARP_FRACTION] == 0f && features[BAND_ROUGHNESS] < .15f
+    // A partially visible wave can have unequal endpoints. For moderate
+    // drift require agreement on a turn before detrending as well.
+    val smoothReversal = paired && features != null && features[BAND_JUMP_RATIO] < .5f &&
+        features[BAND_SHARP_FRACTION] == 0f && features[BAND_ROUGHNESS] < .15f &&
+        (drift < .30f || (drift < .50f && confidence >= MIN_BAND_CONFIDENCE &&
+            sharedTurn(profiles, strongestChannel, amplitudes[strongestChannel])))
     return BandCandidate(confidence, drift, smoothReversal) {
         val stripWidth = (maxAcross - minAcross).toFloat() / STRIPS
         val positions = FloatArray(acrossCount) { ((it + .5f - minAcross) / stripWidth - .5f).coerceIn(0f, STRIPS - 1f) }

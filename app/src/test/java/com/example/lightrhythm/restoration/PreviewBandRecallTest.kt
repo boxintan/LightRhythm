@@ -61,12 +61,13 @@ class PreviewBandRecallTest {
     @Test fun clippedAndFaintWavesTurnBackAcrossSeveralStrips() {
         val w = 180
         val h = 135
-        fun detect(amplitude: Int, cycles: Double, phase: Double, tilt: Int): BandDecision? {
+        fun detect(amplitude: Int, cycles: Double, phase: Double, tilt: Int, columns: Boolean = true): BandDecision? {
             val random = java.util.Random(41)
             val pixels = IntArray(w * h) { i ->
                 val x = i % w
                 val y = i / w
-                val angle = 2 * PI * cycles * (x.toDouble() / w) + phase
+                val along = if (columns) x.toDouble() / w else y.toDouble() / h
+                val angle = 2 * PI * cycles * along + phase
                 val r = amplitude * .6 * sin(angle + 2.5)
                 val b = amplitude * sin(angle)
                 val fill = when {
@@ -80,6 +81,15 @@ class PreviewBandRecallTest {
                     (channel(-.5 * r - .34 * b) shl 8) or channel(b - .6 * fill)
             }
             return PreviewRestoration.estimate(pixels, w, h, null, false, false, useBandModel = true)?.bandDecision
+        }
+        // Row waves share the axis of the tilted fills. Their unequal
+        // endpoints should not suppress a turn visible across the panel.
+        for (tilt in listOf(10, 23)) {
+            for (phase in listOf(1.5, 3.75, 4.5)) {
+                val band = requireNotNull(detect(8, .75, phase, tilt, columns = false))
+                assertTrue(!band.columns && band.gain > 0f)
+            }
+            assertEquals(0f, detect(0, .75, 0.0, tilt, columns = false)?.gain ?: 0f, 0f)
         }
         for (phase in listOf(.75, 2.25, 3.75, 5.25)) {
             val band = requireNotNull(detect(18, .6, phase, tilt = 23))
