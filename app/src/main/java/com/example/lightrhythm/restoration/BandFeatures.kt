@@ -6,6 +6,8 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 internal const val BAND_JUMP_RATIO = 6 // Largest raw chroma step divided by RMS amplitude.
+internal const val BAND_SHARP_FRACTION = 7 // Fraction of variation from abrupt steps.
+internal const val BAND_ROUGHNESS = 8 // Variation-weighted step divided by RMS amplitude.
 
 /**
  * Shape of the candidate across the sensor scan, sampled from the detector's existing

@@ -35,13 +35,19 @@ internal fun AnalysisImage.moire(
         if (surface[i]) maxOf(abs(blue[i] - blueLow[i]), abs(red[i] - redLow[i])) else 0f
     }, maxOf(2, radius / 3))
     val active = activity.indices.count { surface[it] && activity[it] > 3.6f }
-    if (requireEvidence && (active < y.size / 24 ||
-            !hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, bandColumns, rejectColorEdges))) return null
-    // Only revisit collisions. Preserve the usual moire verdict unless a
-    // second band measurement agrees and the fringe train is fragmented.
-    if (verifyBand != null &&
-        !hasAlternatingChroma(blueLow, redLow, surface, 5, bandColumns, true, contiguous = true) &&
-        verifyBand()) return null
+    if (requireEvidence && active < y.size / 24) return null
+    val alternating = !requireEvidence ||
+        hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, bandColumns, rejectColorEdges)
+    if (verifyBand == null || bandColumns == null) {
+        if (!alternating) return null
+    } else {
+        // Steep, aliased fringes can trip the isolated-edge filter at every
+        // transition. Look for a displaced train in the unfiltered chroma.
+        val continuous = alternating &&
+            hasAlternatingChroma(blueLow, redLow, surface, 5, bandColumns, true, contiguous = true)
+        if (!continuous && !hasShiftedSteps(surface, bandColumns) &&
+            (!alternating || verifyBand())) return null
+    }
     if (active == 0 && activity.max() < 1.8f) return null
     val smallLuma = boxMean(y, 2)
     val edge = FloatArray(y.size) { abs(y[it] - smallLuma[it]) }
@@ -181,9 +187,58 @@ private fun AnalysisImage.isChromaStep(i: Int, stride: Int, contiguous: Boolean)
     val jump = abs(chroma(i) - chroma(i - stride))
     // Only the second pass can break a fringe train at a subtler table edge.
     // A matched band still has to be confirmed before bypassing moire.
-    val threshold = if (contiguous) 10f else 12f
+    val threshold = if (contiguous) 6f else 12f
     if (jump <= threshold) return false
     val left = abs(chroma(i - stride) - chroma(i - 2 * stride))
     val right = abs(chroma(i + stride) - chroma(i))
     return jump > 2f * maxOf(left, right)
+}
+
+/** A flat panel edge stays in place. Square fringes repeatedly reverse and
+ * shift sideways across neighbouring scan lines, even on a small patch. */
+private fun AnalysisImage.hasShiftedSteps(surface: BooleanArray, columns: Boolean): Boolean {
+    val lines = if (columns) width else height
+    val length = if (columns) height else width
+    val stride = if (columns) width else 1
+    val across = if (columns) 1 else width
+    fun step(i: Int) = (blue[i] - red[i]) - (blue[i - stride] - red[i - stride])
+    fun displaced(i: Int, delta: Float): Boolean {
+        val neighbour = i - 2 * across
+        if (abs(step(neighbour)) > .5f * abs(delta)) return false
+        // Find a nearby transition of the same polarity, not a gap in the mask.
+        for (offset in -3..3) {
+            if (offset == 0) continue
+            val j = neighbour + offset * stride
+            if (surface[j] && surface[j - stride] && step(j) * delta >= .5f * delta * delta) return true
+        }
+        return false
+    }
+    var votes = 0
+    for (line in 2 until lines step maxOf(1, lines / 12)) {
+        var previous = 0f
+        var last = 0
+        var run = 0
+        for (p in 4 until length - 3) {
+            val i = line * across + p * stride
+            if (!surface[i] || !surface[i - stride]) {
+                run = 0
+                continue
+            }
+            val delta = step(i)
+            if (abs(delta) < 8f) continue
+            val distance = p - last
+            if (delta * previous >= 0f || distance !in 2..maxOf(4, length / 16)) run = 0
+            previous = delta
+            last = p
+            if (!displaced(i, delta)) {
+                run = 0
+                continue
+            }
+            if (++run >= 6) {
+                if (++votes >= 3) return true
+                break
+            }
+        }
+    }
+    return false
 }

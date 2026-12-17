@@ -12,15 +12,28 @@ HEADER = "seed\tkind\ttruth\tcandidate\tinput_mse\tb_mse\tresult\n"
 ROW = "1 sections rows cols 4 1 improved"
 
 
-def audit(*rows):
+def audit(*rows, header=HEADER):
     with TemporaryDirectory() as folder:
         path = Path(folder) / "audit.tsv"
-        path.write_text(HEADER + "".join(row.replace(" ", "\t") + "\n" for row in rows),
+        path.write_text(header + "".join(row.replace(" ", "\t") + "\n" for row in rows),
                         encoding="utf-8")
         return load(path)
 
 
 class CompareTests(unittest.TestCase):
+    def test_positive_gain_requires_correct_axis(self):
+        header = HEADER.rstrip() + "\tgain\n"
+        old = audit(ROW + " 1", "2 table cols - 9 9 no_candidate 1",
+                    "3 table rows rows 4 4 unchanged 0", header=header)
+        new = audit(ROW + " 1", "2 table cols cols 9 1 improved 0.5",
+                    "3 table rows rows 4 4 unchanged 0", header=header)
+        with redirect_stdout(StringIO()) as output:
+            report(paired(old, new), clean=False, top=0)
+        self.assertIn("positive gain (old/new) 0/1 of 3", output.getvalue())
+        for gain in ("nan", "-1", "inf"):
+            with self.assertRaises(ValueError):
+                audit(ROW + " " + gain, header=header)
+
     def test_pairs_by_seed_and_scores_b_independently_of_result(self):
         old = audit(ROW, "2 table cols - 9 9 no_candidate", "3 table rows rows 4 9 improved")
         new = audit("3 table rows rows 4 4 unchanged", "1 sections rows rows 4 9 improved",

@@ -20,11 +20,17 @@ private const val STRIPS = 5
 private const val CHROMA_LIMIT = 69f
 internal const val MIN_BAND_CONFIDENCE = .55f
 private const val MIN_CHROMA_RMS = 2.4f
+private const val MIN_SMOOTH_CONFIDENCE = .10f
 internal const val STRONG_BAND_CONFIDENCE = .90f
 
 // Keep only the short profiles until the axis is settled. A rejected axis must
 // not allocate two full-size correction planes on the camera worker.
-private class BandCandidate(val confidence: Float, val drift: Float = 0f, val build: () -> ColorBandCorrection)
+private class BandCandidate(
+    val confidence: Float,
+    val drift: Float = 0f,
+    val smoothReversal: Boolean = false,
+    val build: () -> ColorBandCorrection,
+)
 
 /** A slide header can pass the row filter before a perpendicular band is even tested.
  * Check the second axis before running the direction-sensitive moire test. */
@@ -39,27 +45,36 @@ internal fun AnalysisImage.previewBands(surface: BooleanArray): ColorBandCorrect
     // Keep an active row map if the same evidence supports it on both axes.
     val alternate = bandCandidate(surface, columns = true, recover = true, paired = true)
     val activeRows = rows != null && rows.confidence >= .45f
+    // A weak wave can lose to a section boundary on raw medians. Only revisit
+    // inactive rows if the column signal reverses smoothly between matched pixels.
+    if (!activeRows && alternate != null && alternate.smoothReversal &&
+        alternate.confidence > maxOf(MIN_SMOOTH_CONFIDENCE, rows?.confidence ?: 0f)) return alternate.build()
     val minimum = if (rows != null && !activeRows) MIN_BAND_CONFIDENCE else STRONG_BAND_CONFIDENCE
     if (alternate != null && alternate.confidence >= minimum) {
         if (!activeRows || alternate.drift < .30f) return alternate.build()
         val matched = bandCandidate(surface, columns = false, recover = true, paired = true)
         // A smooth slide gradient can produce a row profile even when matching
         // adjacent pixels rejects it. Only a strong paired column can win here.
-        if (matched == null || (rows != null && rows.confidence < STRONG_BAND_CONFIDENCE &&
+        if (matched == null || (rows.confidence < STRONG_BAND_CONFIDENCE &&
                 matched.confidence < MIN_BAND_CONFIDENCE)) return alternate.build()
+    }
+    if (weakRows) {
+        val matched = bandCandidate(surface, columns = false, recover = true, paired = true)
+        if (matched != null && matched.smoothReversal &&
+            matched.confidence >= STRONG_BAND_CONFIDENCE) return matched.build()
     }
     return rows?.build?.invoke()
 }
 
-/** Only resolve a disputed map. Running matched rows on every slide can
- * turn weak table shading into a correction even without a moire conflict. */
+/** Recheck a disputed map only if the fringe train was fragmented. */
 internal fun AnalysisImage.confirmPreviewBand(
     surface: BooleanArray, current: ColorBandCorrection,
 ): ColorBandCorrection? {
     val matched = bandCandidate(surface, current.columns, recover = true, paired = true) ?: return null
     val score = current.decision?.probability ?: return null
     if (score >= MIN_BAND_CONFIDENCE && matched.confidence >= MIN_BAND_CONFIDENCE) return current
-    return if (matched.confidence >= STRONG_BAND_CONFIDENCE) matched.build() else null
+    return if (matched.confidence >= STRONG_BAND_CONFIDENCE ||
+        (matched.smoothReversal && matched.confidence > MIN_SMOOTH_CONFIDENCE)) matched.build() else null
 }
 
 internal fun AnalysisImage.colorBands(
@@ -207,7 +222,11 @@ private fun AnalysisImage.bandCandidate(
             ColorBandCorrection(plane(b, 43f), plane(r, 37f), null, true, features, decision)
         }
     }
-    return BandCandidate(confidence, drift) {
+    // Most motion must cancel over the scan. Limit both the single biggest
+    // transition and the typical step so a series of cell edges cannot win.
+    val smoothReversal = paired && drift < .30f && features != null && features[BAND_JUMP_RATIO] < .5f &&
+        features[BAND_SHARP_FRACTION] == 0f && features[BAND_ROUGHNESS] < .15f
+    return BandCandidate(confidence, drift, smoothReversal) {
         val stripWidth = (maxAcross - minAcross).toFloat() / STRIPS
         val positions = FloatArray(acrossCount) { ((it + .5f - minAcross) / stripWidth - .5f).coerceIn(0f, STRIPS - 1f) }
         val leftNodes = IntArray(acrossCount) { positions[it].toInt() }

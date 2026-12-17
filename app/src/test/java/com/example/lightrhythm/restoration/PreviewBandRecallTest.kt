@@ -33,6 +33,31 @@ class PreviewBandRecallTest {
         }
     }
 
+    @Test fun weakWaveSurvivesSlantedTableFillsAndNoiseOnEitherAxis() {
+        val w = 174
+        val h = 130
+        for (columns in listOf(true, false)) for (tilt in listOf(5, 12)) for (phase in listOf(1, 2, 7)) {
+            val random = java.util.Random(300)
+            val pixels = IntArray(w * h) { i ->
+                val x = i % w
+                val y = i / w
+                val angle = phase + 2 * PI * (if (columns) x.toDouble() / w else 1.25 * y / h)
+                val r = 3.6 * sin(angle + 2)
+                val b = 6 * (sin(angle) + .18 * sin(2 * angle))
+                val fill = if (((y + tilt * x / w) / 28) % 2 == 0) 11 else -11
+                val tone = 202 + 10 * x / w + random.nextGaussian() * 2
+                fun channel(offset: Double) = (tone + offset + random.nextGaussian() * 1.5).roundToInt()
+                (255 shl 24) or (channel(r + fill) shl 16) or
+                    (channel(-.5 * r - .32 * b) shl 8) or channel(b - .55 * fill)
+            }
+            val maps = PreviewRestoration.estimate(pixels, w, h, null, false, false, useBandModel = true)
+            val band = requireNotNull(maps?.bandDecision)
+            val label = "columns=$columns tilt=$tilt phase=$phase"
+            assertEquals(label, columns, band.columns)
+            assertTrue(label, band.gain > 0f)
+        }
+    }
+
     @Test fun horizontalGradientCannotHideAReversingColumnWave() {
         for (period in listOf(75.0, 91.0, 205.0)) {
             val pixels = scene { x, y ->

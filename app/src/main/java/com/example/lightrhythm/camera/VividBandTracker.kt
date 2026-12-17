@@ -68,10 +68,21 @@ internal class VividBandTracker {
         val threshold = 12f * 12f * trace.size
         var changes = 0
         var energy = 0f
+        var lastStart = -1
+        var lastStep = 0f
         for (i in 1 until history.size) {
             val step = distanceSquared(history[i - 1], history[i])
             energy += step
-            if (step > threshold) changes++
+            if (step <= threshold) continue
+            // A -> B -> A can also look like a fast roll. Compare just the large
+            // steps so a duplicated B does not hide a return to the same image.
+            // Exact half-cycle motion is indistinguishable from this alternation.
+            if (lastStart >= 0 && distanceSquared(history[lastStart], history[i]) < .003f * (lastStep + step)) {
+                return false
+            }
+            lastStart = i - 1
+            lastStep = step
+            changes++
         }
         // Two large changes tolerate a duplicated frame. For small changes, only
         // sustained drift can exceed twice the sum of the three squared steps.
@@ -122,9 +133,29 @@ internal class VividBandTracker {
             sides[4 * row + 2] = image.blue[end]
             sides[4 * row + 3] = image.red[end]
         }
-        previousSides?.let { if (opposingMotion(it, sides)) history.clear() }
+        previousSides?.let { if (opposingMotion(it, sides) || flashesInPlace(it, sides)) history.clear() }
         previousSides = sides
         return recordMotion(trace)
+    }
+
+    // For a translating wave, temporal changes line up with the spatial slope
+    // (either sign). A pulse at fixed phase changes amplitude instead. Use both
+    // frames' slopes and a two-row offset on each side of the sampled row.
+    private fun flashesInPlace(old: FloatArray, current: FloatArray): Boolean {
+        val offset = 2 * 4 // Four chroma samples per row.
+        var changeEnergy = 0f
+        var slopeEnergy = 0f
+        var dot = 0f
+        for (i in offset until current.size - offset) {
+            val change = current[i] - old[i]
+            val slope = (old[i + offset] - old[i - offset]) + (current[i + offset] - current[i - offset])
+            changeEnergy += change * change
+            slopeEnergy += slope * slope
+            dot += change * slope
+        }
+        // Ignore noise and duplicated frames. Compare squared correlation.
+        return changeEnergy > 4f * 4f * (current.size - 2 * offset) &&
+            dot * dot < .12f * changeEnergy * slopeEnergy
     }
 
     private fun opposingMotion(old: FloatArray, current: FloatArray): Boolean {

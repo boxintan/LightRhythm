@@ -3,7 +3,7 @@ import argparse
 import csv
 from math import fsum, isfinite, sqrt
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 
 class Scene(NamedTuple):
@@ -13,6 +13,7 @@ class Scene(NamedTuple):
     input_mse: float
     candidate: str
     b_mse: float
+    gain: Optional[float] = None
 
 
 def load(path):
@@ -20,19 +21,22 @@ def load(path):
     with path.open(encoding="utf-8-sig", newline="") as source:
         rows = csv.DictReader(source, delimiter="\t", strict=True)
         header = rows.fieldnames or []
-        if len(set(header)) != len(header) or not set(Scene._fields).issubset(header):
-            raise ValueError(f"{path}: invalid audit header, need {Scene._fields}")
+        required = set(Scene._fields) - {"gain"}
+        if len(set(header)) != len(header) or not required.issubset(header):
+            raise ValueError(f"{path}: invalid audit header, need {sorted(required)}")
         for row in rows:
             loc = f"{path}:{rows.line_num}"
             if None in row or None in row.values():
                 raise ValueError(f"{loc}: wrong column count")
             try:
                 scene = Scene(int(row["seed"]), row["kind"], row["truth"],
-                              float(row["input_mse"]), row["candidate"], float(row["b_mse"]))
+                              float(row["input_mse"]), row["candidate"], float(row["b_mse"]),
+                              float(row["gain"]) if "gain" in row else None)
             except ValueError as exc:
                 raise ValueError(f"{loc}: {exc}") from exc
             if (not scene.kind or scene.truth not in ("rows", "cols", "clean")
                     or scene.candidate not in ("rows", "cols", "-")
+                    or (scene.gain is not None and (not isfinite(scene.gain) or scene.gain < 0))
                     or not all(isfinite(v) and v >= 0 for v in (scene.input_mse, scene.b_mse))):
                 raise ValueError(f"{loc}: invalid scene {scene}")
             if scene.seed in scenes:
@@ -82,6 +86,14 @@ def report(pairs, clean, top):
     if not pairs:
         return
     print("\nClean (nonzero B)" if clean else "\nBanded (axis correct/wrong/missing)")
+    # A missing candidate has a fallback gain of 1. A selected axis can
+    # conversely end up with zero gain after the slide colour check.
+    if not clean and all(s.gain is not None for pair in pairs for s in pair):
+        def active(group):
+            return sum(s.candidate == s.truth and s.gain > 0 for s in group)
+
+        before, after = zip(*pairs)
+        print(f"Correct axis with positive gain (old/new) {active(before)}/{active(after)} of {len(pairs)}")
     print("kind           n   old RMS         old N   new RMS         new N"
           "   old vs input   new vs input     new vs old")
     for kind in ["ALL", *sorted({a.kind for a, _ in pairs})]:
