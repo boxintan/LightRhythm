@@ -87,6 +87,7 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     train = commands.add_parser("train", help="Recreate synthetic data and weights in build/preview-band")
     train.add_argument("--test", action="store_true", help="Also evaluate the held-out synthetic scenes")
+    commands.add_parser("train-guard", help="Train the slide-colour guard against the frozen candidate model")
     audit = commands.add_parser("audit", help="Replay synthetic seeds with the committed Kotlin policy")
     audit.add_argument("--start", type=int, default=8500, help="First seed (inclusive)")
     audit.add_argument("--end", type=int, default=10000, help="Last seed (exclusive)")
@@ -114,12 +115,21 @@ def main():
 
     import numpy  # Check the training dependency before generating scenes.
     print("NumPy", numpy.__version__, flush=True)
-    dataset = OUT / "examples.tsv"
-    weights = OUT / "BandWeights.kt"
+    if args.action == "train-guard":
+        from train_guard import START, END
+        dataset = OUT / "guard-examples.tsv"
+        weights = OUT / "SlideGuardWeights.kt"
+        generation = ["--guard", str(START), str(END)]
+        trainer = "train_guard.py"
+    else:
+        dataset = OUT / "examples.tsv"
+        weights = OUT / "BandWeights.kt"
+        generation = ["10000"]
+        trainer = "train.py"
     with dataset.open("wb") as output:
-        subprocess.run([*java, package + "MakeExamplesKt", "10000"], stdout=output, check=True)
-    subprocess.run([sys.executable, HERE / "train.py", dataset, weights,
-                    *(["--test"] if args.test else [])], check=True)
+        subprocess.run([*java, package + "MakeExamplesKt", *generation], stdout=output, check=True)
+    subprocess.run([sys.executable, HERE / trainer, dataset, weights,
+                    *(["--test"] if getattr(args, "test", False) else [])], check=True)
     match = weights.read_bytes() == (SRC / weights.name).read_bytes()
     print("New weights:", weights)
     print("Identical to app weights:", match, "(source tree unchanged)")

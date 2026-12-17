@@ -26,15 +26,31 @@ internal object BandPolicy {
         return this
     }
 
-    fun predict(features: FloatArray?, columns: Boolean): BandDecision? {
-        if (features == null || features.size != BandWeights.mean.size || features.any { !it.isFinite() }) return null
+    private fun logits(
+        features: FloatArray?, mean: FloatArray, std: FloatArray,
+        w1: FloatArray, b1: FloatArray, w2: FloatArray, b2: FloatArray, w3: FloatArray, b3: FloatArray,
+    ): FloatArray? {
+        if (features == null || features.size != mean.size || features.any { !it.isFinite() }) return null
         val x = FloatArray(features.size) { i ->
-            ((features[i] - BandWeights.mean[i]) / BandWeights.std[i]).coerceIn(-4f, 4f)
+            ((features[i] - mean[i]) / std[i]).coerceIn(-4f, 4f)
         }
-        val first = dense(x, BandWeights.w1, BandWeights.b1).activate()
-        val second = dense(first, BandWeights.w2, BandWeights.b2).activate()
-        val logits = dense(second, BandWeights.w3, BandWeights.b3)
-        if (logits.any { !it.isFinite() }) return null
+        val first = dense(x, w1, b1).activate()
+        val second = dense(first, w2, b2).activate()
+        return dense(second, w3, b3).takeIf { output -> output.all { it.isFinite() } }
+    }
+
+    // Only the moving saturated row tracker calls this head. Its score is checked
+    // before recording motion so a rejected frame always breaks the evidence chain.
+    fun predictVivid(features: FloatArray?): BandDecision? {
+        val logits = with(VividBandWeights) { logits(features, mean, std, w1, b1, w2, b2, w3, b3) } ?: return null
+        val probability = 1f / (1f + exp(-logits[0]))
+        val extra = (MAX_GAIN - 1f) / (1f + exp(-logits[1]))
+        val gain = ramp(probability, .03f, .45f) + ramp(probability, .55f, .90f) * extra
+        return BandDecision(probability, gain.coerceIn(0f, MAX_GAIN), columns = false)
+    }
+
+    fun predict(features: FloatArray?, columns: Boolean): BandDecision? {
+        val logits = with(BandWeights) { logits(features, mean, std, w1, b1, w2, b2, w3, b3) } ?: return null
         val probability = 1f / (1f + exp(-logits[0]))
         // A real band can overlap a tinted header. Confidence alone does not mean
         // we should boost it. Ease in either direction away from the baseline.

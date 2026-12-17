@@ -40,7 +40,7 @@ internal class VividBandTracker {
         val image = AnalysisImage.create(pixels, width, height, PreviewRestoration.ANALYSIS_LIMIT, panel::weight)
         val surface = image.surface()
         val band = image.colorBands(surface, columns = false, collectFeatures = true, vivid = true) ?: return miss()
-        val decision = BandPolicy.predict(band.features, false) ?: return miss()
+        val decision = BandPolicy.predictVivid(band.features) ?: return miss()
         // A high network score on its own says little for such saturated inputs.
         if (decision.probability < .9f) return miss()
         val moving = recordMotion(band.trace(panel, image.width, image.height))

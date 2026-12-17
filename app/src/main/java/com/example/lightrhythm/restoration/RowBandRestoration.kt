@@ -478,7 +478,7 @@ private fun fitHarmonic(signal: FloatArray, angularFrequency: Double): FloatArra
 }
 
 /** Weighted affine background fit followed by local smoothing of valid residuals. */
-private fun residual(values: FloatArray, weights: BooleanArray, radius: Int): FloatArray {
+internal fun residual(values: FloatArray, weights: BooleanArray, radius: Int): FloatArray {
     var n = 0
     var sx = 0.0
     var sy = 0.0

@@ -1,5 +1,6 @@
 package com.example.lightrhythm.camera
 
+import com.example.lightrhythm.restoration.BandPolicy
 import com.example.lightrhythm.restoration.PreviewRestoration
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -18,7 +19,7 @@ class VividBandTrackerTest {
         val pixels = IntArray(width * height) { 0xff202020.toInt() }
         for (y in 42 until 198) {
             val angle = phase + 2 * PI * cycles * (y - 42) / 156
-            fun channel(k: Int) = (182 + amplitude * sin(angle + k * 2 * PI / 3)).roundToInt()
+            fun channel(k: Int) = (182 + amplitude * sin(angle + k * 2 * PI / 3)).roundToInt().coerceIn(0, 255)
             val rgb = (255 shl 24) or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
             pixels.fill(rgb, y * width + 48, y * width + 272)
         }
@@ -41,6 +42,30 @@ class VividBandTrackerTest {
             val result = feed(pixels)
             if (i < 3) assertNull(result) else assertTrue(result != null)
         }
+    }
+
+    @Test fun clippedWideRainbowNeedsMotionAndKeepsEffectiveGain() {
+        // A saturated projector can clip individual channels. The ordinary slide
+        // classifier used to reset this sequence before motion could accumulate.
+        val still = frame(0.0, cycles = 1.0, amplitude = 105)
+        repeat(8) { assertNull(feed(still)) }
+        tracker.reset()
+        repeat(12) { i ->
+            val pixels = frame(i * 1.3, cycles = 1.0, amplitude = 105)
+            assertNull(PreviewRestoration.estimate(pixels, width, height, null, false, false, useBandModel = true))
+            val result = feed(pixels)
+            if (i < 2) assertNull(result) else {
+                val decision = requireNotNull(result?.maps?.bandDecision)
+                assertTrue(!decision.columns && decision.probability >= .9f)
+                assertTrue(decision.gain in 1f..BandPolicy.MAX_GAIN)
+            }
+        }
+    }
+
+    @Test fun malformedVividFeaturesCannotProvideMotionEvidence() {
+        assertNull(BandPolicy.predictVivid(null))
+        assertNull(BandPolicy.predictVivid(FloatArray(7)))
+        assertNull(BandPolicy.predictVivid(FloatArray(12) { Float.NaN }))
     }
 
     @Test fun slowMovingRainbowBuildsEvidenceWithoutCountingStationaryJitter() {

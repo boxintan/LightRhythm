@@ -29,7 +29,7 @@ internal class PreviewRestoration(
                 ANALYSIS_LIMIT, lumaAcrossColumns = false, colorAcrossColumns = true,
                 recoverPreviewBands = useBandModel,
             ) ?: return null
-            return pack(plan, region != null, plan.color?.decision)
+            return pack(plan, region != null, plan.guardedBandDecision())
         }
 
         internal fun pack(

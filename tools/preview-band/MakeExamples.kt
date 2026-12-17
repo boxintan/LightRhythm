@@ -4,7 +4,7 @@ import java.util.stream.IntStream
 
 /** Per-frame chroma error versus the known clean slide is E(g) = base + 2*g*cross + g*g*power.
  * Include non-candidates in totals. No inferred or hand-tuned labels from the old algorithm. */
-private fun example(seed: Int, audit: Boolean, recover: Boolean): String {
+private fun example(seed: Int, audit: Boolean, recover: Boolean, guard: Boolean): String {
     val scene = syntheticScene(seed)
     val plan = analyzeRestoration(
         scene.pixels, scene.width, scene.height, RestorationMode.AUTO, null,
@@ -40,9 +40,15 @@ private fun example(seed: Int, audit: Boolean, recover: Boolean): String {
     }
     val n = input.y.size
     val columns = color?.columns
+    if (guard) {
+        val inputs = plan?.slideColorFeatures()?.inputs ?: return ""
+        val gain = requireNotNull(color?.decision).gain.toDouble()
+        return listOf(seed, scene.kind, scene.banded, base/n, cross*gain/n, power*gain*gain/n,
+            inputs.joinToString("\t")).joinToString("\t")
+    }
     if (audit) {
         // Measure the exact Float policy shipped to Android, including no-candidate frames.
-        val decision = if (recover) color?.decision else color?.let { BandPolicy.predict(it.features, it.columns) }
+        val decision = if (recover) plan?.guardedBandDecision() else color?.let { BandPolicy.predict(it.features, it.columns) }
         val gain = decision?.gain?.toDouble() ?: 1.0
         fun error(scale: Double) = (base + 2 * cross * scale + power * scale * scale) / n
         val original = error(1.0)
@@ -67,11 +73,12 @@ private fun example(seed: Int, audit: Boolean, recover: Boolean): String {
 }
 
 fun main(args: Array<String>) {
-    val recover = args.first() == "--audit"
+    val guard = args.first() == "--guard"
+    val recover = guard || args.first() == "--audit"
     val audit = recover || args.first() == "--baseline"
     val start = if (audit) args[1].toInt() else 0
     val end = args.last().toInt()
     require(start >= 0 && end > start)
-    if (audit) println("seed\tkind\ttruth\tcandidate\tprobability\tgain\toptimal_gain\tinput_mse\ta_mse\tb_mse\tresult")
-    IntStream.range(start, end).parallel().mapToObj { example(it, audit, recover) }.forEachOrdered(::println)
+    if (audit && !guard) println("seed\tkind\ttruth\tcandidate\tprobability\tgain\toptimal_gain\tinput_mse\ta_mse\tb_mse\tresult")
+    IntStream.range(start, end).parallel().mapToObj { example(it, audit, recover, guard) }.filter { it.isNotEmpty() }.forEachOrdered(::println)
 }
