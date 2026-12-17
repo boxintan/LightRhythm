@@ -43,7 +43,10 @@ internal fun AnalysisImage.previewBands(surface: BooleanArray): ColorBandCorrect
     if (alternate != null && alternate.confidence >= minimum) {
         if (!activeRows || alternate.drift < .30f) return alternate.build()
         val matched = bandCandidate(surface, columns = false, recover = true, paired = true)
-        if (matched == null) return alternate.build()
+        // A smooth slide gradient can produce a row profile even when matching
+        // adjacent pixels rejects it. Only a strong paired column can win here.
+        if (matched == null || (rows != null && rows.confidence < STRONG_BAND_CONFIDENCE &&
+                matched.confidence < MIN_BAND_CONFIDENCE)) return alternate.build()
     }
     return rows?.build?.invoke()
 }

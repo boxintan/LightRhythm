@@ -93,6 +93,37 @@ class VividBandTrackerTest {
         }
     }
 
+    private fun splitFrame(leftPhase: Double, rightPhase: Double, splitX: Int): IntArray {
+        val pixels = frame(leftPhase)
+        val right = frame(rightPhase)
+        for (y in 42 until 198) {
+            val start = y * width + splitX
+            right.copyInto(pixels, start, start, y * width + 272)
+        }
+        return pixels
+    }
+
+    @Test fun opposingAnimationAcrossTheScreenIsNotProjectorMotion() {
+        // The larger pane dominates the fitted map at 60/40 and 70/30 splits.
+        for (splitX in listOf(183, 205)) {
+            tracker.reset()
+            repeat(8) { i ->
+                val phase = if (i % 2 == 0) .30 else -.30
+                val pixels = splitFrame(phase, -phase, splitX)
+                assertNull(PreviewRestoration.estimate(pixels, width, height, null, false, false, useBandModel = true))
+                assertNull(feed(pixels))
+            }
+        }
+    }
+
+    @Test fun commonMotionSurvivesASmallPhaseOffsetBetweenPanes() {
+        repeat(8) { i ->
+            val phase = i * 1.3
+            val result = feed(splitFrame(phase, phase + .1, 183))
+            if (i < 2) assertNull(result) else assertTrue(result != null)
+        }
+    }
+
     @Test fun shutterChangesAndLongGapsRequireFreshEvidence() {
         repeat(5) { assertNull(feed(frame(it * 1.3), exposureRevision = it.toLong())) }
         assertNull(feed(frame(6.5), exposureRevision = 4L))

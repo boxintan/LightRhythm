@@ -134,7 +134,7 @@ private fun AnalysisImage.hasAlternatingChroma(
                 // Isolated slide boundaries generate a pair of opposite filter
                 // residuals. Keep steep but continuous high-frequency waves.
                 if (rejectColorEdges && i >= 2 * step && i + step < length &&
-                    isChromaStep(index, if (columns) step * width else step)) {
+                    isChromaStep(index, if (columns) step * width else step, contiguous)) {
                     if (contiguous) changes = 0
                     before = 0
                     stable = 0
@@ -176,10 +176,13 @@ private fun AnalysisImage.hasAlternatingChroma(
     return votes >= 3
 }
 
-private fun AnalysisImage.isChromaStep(i: Int, stride: Int): Boolean {
+private fun AnalysisImage.isChromaStep(i: Int, stride: Int, contiguous: Boolean): Boolean {
     fun chroma(k: Int) = blue[k] - red[k]
     val jump = abs(chroma(i) - chroma(i - stride))
-    if (jump <= 12f) return false
+    // Only the second pass can break a fringe train at a subtler table edge.
+    // A matched band still has to be confirmed before bypassing moire.
+    val threshold = if (contiguous) 10f else 12f
+    if (jump <= threshold) return false
     val left = abs(chroma(i - stride) - chroma(i - 2 * stride))
     val right = abs(chroma(i + stride) - chroma(i))
     return jump > 2f * maxOf(left, right)

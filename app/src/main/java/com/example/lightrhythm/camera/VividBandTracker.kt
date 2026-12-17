@@ -14,7 +14,12 @@ internal data class VividPreview(val maps: PreviewRestoration, val region: Curta
 /** Additional lab-only path for strong, moving projector colour sequences. It cannot
  * drive exposure. Only the sensor rows are analysed, before screen rotation. */
 internal class VividBandTracker {
+    private companion object {
+        const val MOTION_ROWS = 48
+    }
+
     private val history = ArrayDeque<FloatArray>(4)
+    private var previousSides: FloatArray? = null
     private var region: CurtainRegion? = null
     private var lastTime = 0L
     private var lastRevision = -1L
@@ -24,6 +29,7 @@ internal class VividBandTracker {
 
     fun reset() {
         history.clear()
+        previousSides = null
         region = null
     }
 
@@ -43,7 +49,7 @@ internal class VividBandTracker {
         val decision = BandPolicy.predictVivid(band.features) ?: return miss()
         // A high network score on its own says little for such saturated inputs.
         if (decision.probability < .9f) return miss()
-        val moving = recordMotion(band.trace(panel, image.width, image.height))
+        val moving = band.trackMotion(panel, image)
         region = panel
         lastRevision = revision
         lastExposureRevision = exposureRevision
@@ -84,7 +90,9 @@ internal class VividBandTracker {
         return sum
     }
 
-    private fun ColorBandCorrection.trace(panel: CurtainRegion, width: Int, height: Int): FloatArray {
+    private fun ColorBandCorrection.trackMotion(panel: CurtainRegion, image: AnalysisImage): Boolean {
+        val width = image.width
+        val height = image.height
         val left = (panel.corners[0].x + panel.corners[3].x) * .5f
         val right = (panel.corners[1].x + panel.corners[2].x) * .5f
         fun x(fraction: Float) = ((left + (right - left) * fraction) * width).toInt().coerceIn(0, width - 1)
@@ -93,16 +101,46 @@ internal class VividBandTracker {
         val x3 = x(.8f)
         val top = (panel.corners[0].y + panel.corners[1].y) * .5f
         val bottom = (panel.corners[2].y + panel.corners[3].y) * .5f
-        return FloatArray(96) { i ->
-            val position = .18f + .64f * (i / 2 + .5f) / 48f
+        val rows = MOTION_ROWS
+        val trace = FloatArray(rows * 2)
+        val sides = FloatArray(rows * 4)
+        for (row in 0 until rows) {
+            val position = .18f + .64f * (row + .5f) / rows
             val y = ((top + (bottom - top) * position) * height).toInt().coerceIn(0, height - 1)
             // Take the median across the panel so an animated inset cannot drive motion alone.
-            val plane = if (i % 2 == 0) blue else red
-            val a = plane[y * width + x1]
-            val b = plane[y * width + x2]
-            val c = plane[y * width + x3]
-            b.coerceIn(minOf(a, c), maxOf(a, c))
+            val start = y * width + x1
+            val middle = y * width + x2
+            val end = y * width + x3
+            fun median(plane: FloatArray): Float = plane[middle].coerceIn(
+                minOf(plane[start], plane[end]), maxOf(plane[start], plane[end]))
+            trace[2 * row] = median(blue)
+            trace[2 * row + 1] = median(red)
+            // The fitted map already shares a common waveform. Compare the unfitted
+            // chroma from the same sensor row to retain independent animation evidence.
+            sides[4 * row] = image.blue[start]
+            sides[4 * row + 1] = image.red[start]
+            sides[4 * row + 2] = image.blue[end]
+            sides[4 * row + 3] = image.red[end]
         }
+        previousSides?.let { if (opposingMotion(it, sides)) history.clear() }
+        previousSides = sides
+        return recordMotion(trace)
+    }
+
+    private fun opposingMotion(old: FloatArray, current: FloatArray): Boolean {
+        var opposed = 0
+        for (i in current.indices step 4) {
+            val lb = current[i] - old[i]
+            val lr = current[i + 1] - old[i + 1]
+            val rb = current[i + 2] - old[i + 2]
+            val rr = current[i + 3] - old[i + 3]
+            val left = lb * lb + lr * lr
+            val right = rb * rb + rr * rr
+            val dot = lb * rb + lr * rr
+            // Both sides must move substantially, at least 120 degrees apart.
+            if (minOf(left, right) > 12f * 12f && dot < 0f && 4f * dot * dot > left * right) opposed++
+        }
+        return opposed > MOTION_ROWS / 2
     }
 
     // Blue and red portions of a rainbow can be dark in luma while a channel is near white.
