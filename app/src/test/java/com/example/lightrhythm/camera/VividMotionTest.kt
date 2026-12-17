@@ -30,6 +30,29 @@ class VividMotionTest {
         }
     }
 
+    @Test fun clippedRollCrossesASingleNearHalfTurnAndDuplicateWithoutRewarming() {
+        // Clipping weakens the slope match on the long step. The duplicate
+        // afterwards must not turn one ambiguous step into three missed frames.
+        val phases = listOf(1.3, 2.6, 3.9, 6.9, 6.9, 8.2, 9.5)
+        phases.forEachIndexed { index, phase ->
+            assertEquals("frame=$index", index >= 2, feed(phase, 95))
+        }
+    }
+
+    @Test fun previousRollDoesNotLicenseAStationaryPulseOrAlternatingSlides() {
+        fun warmUp() {
+            tracker.reset()
+            assertEquals(false, feed(1.3, 95))
+            assertEquals(false, feed(2.6, 95))
+            assertEquals(true, feed(3.9, 95))
+        }
+        warmUp()
+        repeat(10) { assertEquals(false, feed(3.9, if (it % 2 == 0) 61 else 106)) }
+        warmUp()
+        assertEquals(true, feed(6.9, 95))
+        repeat(10) { assertEquals(false, feed(if (it % 2 == 0) 3.9 else 6.9, 95)) }
+    }
+
     @Test fun flashingSaturationWithoutTravelIsNotRolling() {
         repeat(18) { i -> assertEquals(false, feed(0.0, if (i % 2 == 0) 61 else 106)) }
         tracker.reset()

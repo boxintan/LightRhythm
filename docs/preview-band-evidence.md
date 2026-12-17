@@ -1,3 +1,47 @@
+# 第八轮交接 · 高饱和滚动彩带的连续性
+
+2026-12-17，分支 `feature/preview-band-evidence`，基线为第七轮 `5dea2ec`。本次修复只改实验预览的 `VividBandTracker`。保留第四轮模型、置信度门槛、A/B 开关、快门选择和拍照流程。尚未合入 main。
+
+## 85 帧实录复核
+
+使用本轮收到的 `LightRhythm-vivid-85.zip`，按包内 SHA256SUMS 校验了 91 个文件，含 85 张原图。按编号一次性回放，保留重复帧。原片与逐帧报告不提交。
+
+| 版本 | 触发 | 未触发帧号（从 1 开始） | 重复首帧误触发 |
+| --- | ---: | --- | ---: |
+| 第五轮，包内记录 | 82/85 | 1、2、56 | 0/85 |
+| 第七轮，本机复现 | 76/85 | 1、2、56、58–60、67–69 | 0/85 |
+| 第八轮，本机复现 | 82/85 | 1、2、56 | 0/85 |
+
+第 58、67 帧的色相大幅反转，前后空间斜率相抵。时间变化与空间斜率的相关系数分别约为 −0.158 和 −0.198，平方低于原阈值 0.12，清空历史后又各损失两帧。新版保留相关系数的方向。仅当上一段滚动已得到确认、方向一致、幕布左右两边各至少 36/48 处的色度向量明显反向时，允许一次低相关变化。随后必须重新获得明确方向。左右反向运动仍会清空历史，双状态往返仍会被拒绝。每帧仍使用当前校正图，绝不沿用旧帧像素。
+
+第 1、2 帧为预热，第 56 帧的短窗口内只有一次大变化，仍直通。新增恢复的 6 帧行色度 RMS 均下降。82 个触发帧平均从 62.05 降到 31.06，逐帧 TSV 各字段与第五轮记录一致。RMS 取同一亮区的去趋势色度，无法单独证明文字清晰或保色。此段已用于调试，需要另一台投影仪独立验收。
+
+## 构建与复现
+
+按[端侧模型说明](preview-band-model.md)配置环境。将已校验的素材放到本地忽略目录，以下为仓库根目录下的 PowerShell 命令。不要只回放漏检帧。
+
+```powershell
+$frames = @(Get-ChildItem -LiteralPath build/LightRhythm-vivid-85/frames -Filter 'open-*.jpg' -File | Sort-Object Name | Select-Object -ExpandProperty FullName)
+if ($frames.Count -ne 85) { throw 'Expected 85 frames' }
+python -B tools/preview-band/run.py vivid @frames | Set-Content -Encoding utf8 build/vivid-replay.tsv
+$rows = Import-Csv build/vivid-replay.tsv -Delimiter "`t"
+$rows | Where-Object vivid -eq 'false' | Select-Object file,primary_mode
+$rows[-1].frozen_total
+python -B tools/preview-band/run.py audit --start 321000 --end 327000
+python -B tools/preview-band/run.py audit --start 360000 --end 366000
+.\gradlew.bat :app:testDebugUnitTest
+.\gradlew.bat '-PbandModelLab=true' :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+```
+
+两组普通场景共 12000 例，第七轮与第八轮的审计 TSV 逐字节一致。有彩带 6017 例，方向正确 6015 例，B 相比输入改善 5991 例、变差 18 例，无彩带误改 42 例。普通单帧审计不经过 Vivid 时序跟踪。
+
+普通版 JVM 345 项通过。实验版 JVM 338 项通过、7 跳过、0 失败，含新增的近半周期突变接重复帧和滚动后原地闪动、交替画面反例。Python 5 项通过。实验 APK 和测试 APK 构建成功，lint 0 错误、25 警告。API 35 只读模拟器 GPU、A/B 和渲染共 6 项通过。
+
+## 下一步验收
+
+1. 本机未连接 iQOO 13。按[真机步骤](preview-band-model.md)在两间教室采集原图、A、B 与普通包，记录帧率、发热、frameToDrawP95Ms 和最长连续漏检。重点测快滚、相机移动、换快门、滚动后转静止和全屏动画。同向同相的整屏动画仅靠像素仍有误判风险。
+2. 弱彩带和部分入镜仍需单独排查。第七轮的两组合成场景与上述录屏均已用于开发，下一次改动请另留独立组。
+
 # 第七轮交接 · 宽彩带裁切与弱摩尔纹复核
 
 2026-12-17，沿用 `feature/preview-band-evidence`，基线为第六轮 `91ff718`。仅限实验预览。复现命令见下方，独立留出区间为 `--start 321000 --end 327000` 和 `--start 360000 --end 366000`，每项按种子和原始输入逐一配对。分别在第五轮、第六轮和当前版本运行，保留各自的 TSV。

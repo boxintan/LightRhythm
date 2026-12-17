@@ -8,6 +8,7 @@ import com.example.lightrhythm.restoration.RestorationMode
 import com.example.lightrhythm.restoration.RestorationPlan
 import com.example.lightrhythm.restoration.colorBands
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 internal data class VividPreview(val maps: PreviewRestoration, val region: CurtainRegion)
 
@@ -20,6 +21,7 @@ internal class VividBandTracker {
 
     private val history = ArrayDeque<FloatArray>(4)
     private var previousSides: FloatArray? = null
+    private var confirmedDirection = 0f
     private var region: CurtainRegion? = null
     private var lastTime = 0L
     private var lastRevision = -1L
@@ -30,6 +32,7 @@ internal class VividBandTracker {
     fun reset() {
         history.clear()
         previousSides = null
+        confirmedDirection = 0f
         region = null
     }
 
@@ -133,15 +136,27 @@ internal class VividBandTracker {
             sides[4 * row + 2] = image.blue[end]
             sides[4 * row + 3] = image.red[end]
         }
-        previousSides?.let { if (opposingMotion(it, sides) || flashesInPlace(it, sides)) history.clear() }
+        val previous = previousSides
         previousSides = sides
-        return recordMotion(trace)
+        if (previous == null) return recordMotion(trace)
+        val alignment = motionAlignment(previous, sides)
+        val ambiguous = alignment != null && alignment * alignment < .12f
+        // Near a half-turn the two spatial slopes almost cancel. Only an
+        // established roll may cross one such step, never an opposing animation.
+        val continuesRoll = ambiguous && alignment * confirmedDirection > 0f && reversesHue(previous, sides)
+        if (opposingMotion(previous, sides) || (ambiguous && !continuesRoll)) history.clear()
+        val moving = recordMotion(trace)
+        // Consume the exception even on success. A new confident step must
+        // establish direction again. A duplicate cannot supply that evidence.
+        if (!moving || ambiguous) confirmedDirection = 0f
+        else if (alignment != null) confirmedDirection = alignment
+        return moving
     }
 
     // For a translating wave, temporal changes line up with the spatial slope
     // (either sign). A pulse at fixed phase changes amplitude instead. Use both
     // frames' slopes and a two-row offset on each side of the sampled row.
-    private fun flashesInPlace(old: FloatArray, current: FloatArray): Boolean {
+    private fun motionAlignment(old: FloatArray, current: FloatArray): Float? {
         val offset = 2 * 4 // Four chroma samples per row.
         var changeEnergy = 0f
         var slopeEnergy = 0f
@@ -153,9 +168,22 @@ internal class VividBandTracker {
             slopeEnergy += slope * slope
             dot += change * slope
         }
-        // Ignore noise and duplicated frames. Compare squared correlation.
-        return changeEnergy > 4f * 4f * (current.size - 2 * offset) &&
-            dot * dot < .12f * changeEnergy * slopeEnergy
+        if (changeEnergy <= 4f * 4f * (current.size - 2 * offset)) return null
+        return dot / sqrt(changeEnergy * slopeEnergy).coerceAtLeast(1f)
+    }
+
+    // An in-place saturation pulse scales the chroma vectors without
+    // reversing them. Require a broad reversal on BOTH sides of the panel.
+    private fun reversesHue(old: FloatArray, current: FloatArray): Boolean {
+        for (side in 0..2 step 2) {
+            var reversed = 0
+            for (i in side until current.size step 4) {
+                val dot = old[i] * current[i] + old[i + 1] * current[i + 1]
+                if (dot < -12f * 12f) reversed++
+            }
+            if (reversed < 3 * MOTION_ROWS / 4) return false
+        }
+        return true
     }
 
     private fun opposingMotion(old: FloatArray, current: FloatArray): Boolean {
