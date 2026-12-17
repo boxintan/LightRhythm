@@ -157,6 +157,7 @@ internal fun analyzeRestoration(
         image.moire(surface, requireEvidence = mode != RestorationMode.MOIRE, likely = moireEvidence,
             bandColumns = bandColor?.columns, rejectColorEdges = recoverPreviewBands && !moireEvidence &&
                 (bandColor?.decision?.probability ?: 0f) >= STRONG_BAND_CONFIDENCE,
+            checkShiftedSteps = recoverPreviewBands,
             verifyBand = verify)
     } else null
     val color = (confirmedBand ?: bandColor).takeIf { moire == null }

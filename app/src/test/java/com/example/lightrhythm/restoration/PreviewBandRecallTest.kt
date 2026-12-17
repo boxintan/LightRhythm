@@ -58,6 +58,40 @@ class PreviewBandRecallTest {
         }
     }
 
+    @Test fun clippedAndFaintWavesTurnBackAcrossSeveralStrips() {
+        val w = 180
+        val h = 135
+        fun detect(amplitude: Int, cycles: Double, phase: Double, tilt: Int): BandDecision? {
+            val random = java.util.Random(41)
+            val pixels = IntArray(w * h) { i ->
+                val x = i % w
+                val y = i / w
+                val angle = 2 * PI * cycles * (x.toDouble() / w) + phase
+                val r = amplitude * .6 * sin(angle + 2.5)
+                val b = amplitude * sin(angle)
+                val fill = when {
+                    tilt == 0 -> 0
+                    ((y + tilt * x / w) / 30) % 2 == 0 -> 13
+                    else -> -13
+                }
+                val tone = 200 + 16 * x / w + random.nextGaussian() * 2
+                fun channel(offset: Double) = (tone + offset + random.nextGaussian()).roundToInt()
+                (255 shl 24) or (channel(r + fill) shl 16) or
+                    (channel(-.5 * r - .34 * b) shl 8) or channel(b - .6 * fill)
+            }
+            return PreviewRestoration.estimate(pixels, w, h, null, false, false, useBandModel = true)?.bandDecision
+        }
+        for (phase in listOf(.75, 2.25, 3.75, 5.25)) {
+            val band = requireNotNull(detect(18, .6, phase, tilt = 23))
+            assertTrue(band.columns && band.gain > 0f)
+        }
+        for (phase in listOf(1.5, 4.5)) {
+            val band = requireNotNull(detect(3, .9, phase, tilt = 0))
+            assertTrue(band.columns && band.gain > 0f)
+        }
+        for (tilt in listOf(0, 10, 23)) assertEquals(0f, detect(0, .6, 0.0, tilt)?.gain ?: 0f, 0f)
+    }
+
     @Test fun horizontalGradientCannotHideAReversingColumnWave() {
         for (period in listOf(75.0, 91.0, 205.0)) {
             val pixels = scene { x, y ->

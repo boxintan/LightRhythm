@@ -34,7 +34,7 @@ class MoireBoundaryTest {
         PreviewRestoration.estimate(pixels, width, height, null, false, evidence, useBandModel = true)
 
     @Test fun increasingContrastDoesNotHideCurvedSquareFringes() {
-        for (halfPeriod in listOf(6, 10)) for (jump in listOf(10, 11, 12, 13, 16)) {
+        for (halfPeriod in listOf(4, 6, 10, 12)) for (jump in listOf(8, 9, 10, 11, 12, 13, 16)) {
             val pixels = scene(jump, halfPeriod, curved = true)
             for (evidence in listOf(false, true)) {
                 val label = "halfPeriod=$halfPeriod jump=$jump evidence=$evidence"

@@ -11,6 +11,7 @@ internal data class MoireCorrection(
 internal fun AnalysisImage.moire(
     surface: BooleanArray, requireEvidence: Boolean, likely: Boolean, bandColumns: Boolean?,
     rejectColorEdges: Boolean = false,
+    checkShiftedSteps: Boolean = false,
     verifyBand: (() -> Boolean)? = null,
 ): MoireCorrection? {
     if (surface.count { it } < y.size / 9) return null
@@ -38,15 +39,14 @@ internal fun AnalysisImage.moire(
     if (requireEvidence && active < y.size / 24) return null
     val alternating = !requireEvidence ||
         hasAlternatingChroma(blueLow, redLow, surface, if (likely) 3 else 5, bandColumns, rejectColorEdges)
-    if (verifyBand == null || bandColumns == null) {
-        if (!alternating) return null
-    } else {
-        // Steep, aliased fringes can trip the isolated-edge filter at every
-        // transition. Look for a displaced train in the unfiltered chroma.
-        val continuous = alternating &&
-            hasAlternatingChroma(blueLow, redLow, surface, 5, bandColumns, true, contiguous = true)
-        if (!continuous && !hasShiftedSteps(surface, bandColumns) &&
-            (!alternating || verifyBand())) return null
+    // An external hint bypasses the band veto, but weak square waves can
+    // still fall below the guided residual threshold. Keep the raw test in
+    // both lab paths so adding evidence cannot suppress the same fringe.
+    val disputed = alternating && verifyBand != null &&
+        !hasAlternatingChroma(blueLow, redLow, surface, 5, bandColumns, true, contiguous = true)
+    if (!alternating || disputed) {
+        val shifted = checkShiftedSteps && bandColumns != null && hasShiftedSteps(surface, bandColumns)
+        if (!shifted && (!alternating || verifyBand?.invoke() == true)) return null
     }
     if (active == 0 && activity.max() < 1.8f) return null
     val smallLuma = boxMean(y, 2)

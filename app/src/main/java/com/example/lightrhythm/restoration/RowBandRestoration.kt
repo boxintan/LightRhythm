@@ -29,6 +29,7 @@ private class BandCandidate(
     val confidence: Float,
     val drift: Float = 0f,
     val smoothReversal: Boolean = false,
+    val needsConfirmation: Boolean = false,
     val build: () -> ColorBandCorrection,
 )
 
@@ -37,10 +38,9 @@ private class BandCandidate(
 internal fun AnalysisImage.previewBands(surface: BooleanArray): ColorBandCorrection? {
     val rows = bandCandidate(surface, columns = false, recover = true)
     val weakRows = rows != null && rows.confidence < MIN_BAND_CONFIDENCE
-    if (rows == null || weakRows) {
-        val cols = bandCandidate(surface, columns = true, recover = true)
-        if (cols != null && (rows == null || cols.confidence >= STRONG_BAND_CONFIDENCE)) return cols.build()
-    }
+    val cols = if (rows == null || weakRows) bandCandidate(surface, columns = true, recover = true) else null
+    if (cols != null && !cols.needsConfirmation &&
+        (rows == null || cols.confidence >= STRONG_BAND_CONFIDENCE)) return cols.build()
     // A header can score highly on medians but vanish on matched pairs.
     // Keep an active row map if the same evidence supports it on both axes.
     val alternate = bandCandidate(surface, columns = true, recover = true, paired = true)
@@ -58,6 +58,9 @@ internal fun AnalysisImage.previewBands(surface: BooleanArray): ColorBandCorrect
         if (matched == null || (rows.confidence < STRONG_BAND_CONFIDENCE &&
                 matched.confidence < MIN_BAND_CONFIDENCE)) return alternate.build()
     }
+    // The median profile can contain real panel boundaries. Only use its
+    // edge-free trace if matched pixels independently show a smooth reversal.
+    if (rows == null && cols?.needsConfirmation == true && alternate?.smoothReversal == true) return cols.build()
     if (weakRows) {
         val matched = bandCandidate(surface, columns = false, recover = true, paired = true)
         if (matched != null && matched.smoothReversal &&
@@ -104,7 +107,7 @@ private fun AnalysisImage.bandCandidate(
     var drift = 0f
     if (paired) {
         drift = pairedDrift(surface, profiles, boundaries, alongStride, acrossStride)
-        if (drift >= .50f) return null
+        if (drift >= 1f) return null
     } else {
         val chromaLimit = if (vivid) 175f else CHROMA_LIMIT
         val blueScratch = FloatArray(acrossCount)
@@ -205,17 +208,25 @@ private fun AnalysisImage.bandCandidate(
     val features = if (collectFeatures || recover) bandFeatures(profiles, valid, merged) else null
     val decision = if (recover) BandPolicy.predict(features, columns) else null
     val confidence = decision?.probability ?: 0f
-    if ((weak || abrupt) && confidence < STRONG_BAND_CONFIDENCE) return null
+    // A wide band cut off at one end can have a large net drift. Check for
+    // an actual turning point before detrending, not just a curved residual.
+    val highDrift = paired && drift >= .50f
+    if (highDrift && confidence < STRONG_BAND_CONFIDENCE) return null
+    if (highDrift || (weak && confidence < STRONG_BAND_CONFIDENCE)) {
+        if (confidence <= MIN_SMOOTH_CONFIDENCE || features == null || features[BAND_JUMP_RATIO] >= .5f ||
+            !sharedTurn(profiles, strongestChannel, amplitudes[strongestChannel])) return null
+    }
     // A faint wave must be smooth even before filtering. A single table edge
     // bigger than the entire RMS excursion is not sufficient evidence.
     if (weak && (features == null || features[BAND_JUMP_RATIO] > 1f)) return null
     if (abrupt) {
+        if (confidence < MIN_BAND_CONFIDENCE) return null
         val b = continuousTrace(profiles, 0, valid, radius)
         val r = continuousTrace(profiles, 1, valid, radius)
         if (maxOf(rms(b, valid), rms(r, valid)) < MIN_CHROMA_RMS) return null
         // Section colours are unreliable locally. Apply only the shared column
         // signal, without reintroducing strip deltas or inferring brightness.
-        return BandCandidate(confidence) {
+        return BandCandidate(confidence, needsConfirmation = confidence < STRONG_BAND_CONFIDENCE) {
             fun plane(wave: FloatArray, limit: Float) = FloatArray(y.size) { i ->
                 -wave[i % width].coerceIn(-limit, limit) * .92f
             }
@@ -347,6 +358,40 @@ private fun AnalysisImage.pairedDrift(
         length += sqrt(b * b + r * r)
     }
     return if (length > .75f * size) sqrt(netB * netB + netR * netR) / length else 1f
+}
+
+/** At least four strips must turn back in the same direction, beyond noise
+ * and both endpoints. Ignore strip positions without enough surface samples. */
+private fun sharedTurn(profiles: Array<Array<FloatArray>>, channel: Int, amplitude: Float): Boolean {
+    val bins = 10
+    val margin = maxOf(1.5f, .5f * amplitude)
+    val votes = IntArray(bins)
+    val means = FloatArray(bins)
+    for (strip in profiles) {
+        val raw = strip[channel]
+        val start = raw.indexOfFirst { it.isFinite() }
+        val length = raw.indexOfLast { it.isFinite() } + 1 - start
+        if (start < 0 || length < bins * 3) continue
+        for (bin in means.indices) {
+            val first = start + length * bin / bins
+            val end = start + length * (bin + 1) / bins
+            var sum = 0f
+            var n = 0
+            for (i in first until end) if (raw[i].isFinite()) {
+                sum += raw[i]
+                n++
+            }
+            means[bin] = if (2 * n >= end - first) sum / n else Float.NaN
+        }
+        val upper = maxOf(means.first(), means.last()) + margin
+        val lower = minOf(means.first(), means.last()) - margin
+        for (bin in 1 until bins - 1) {
+            if (means[bin] > upper) votes[bin]++
+            if (means[bin] < lower) votes[bin]--
+            if (abs(votes[bin]) >= 4) return true
+        }
+    }
+    return false
 }
 
 /** Integrating the median in-strip difference avoids accumulating a slide's
