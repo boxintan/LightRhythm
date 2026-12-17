@@ -1,10 +1,10 @@
 {
   "applicationId": "com.example.lightrhythm.preview",
-  "versionCode": 100043,
-  "versionName": "1.0.preview.43",
+  "versionCode": 100044,
+  "versionName": "1.0.preview.44",
   "minSdk": 26,
-  "apkUrl": "https://github.com/boxintan/LightRhythm/releases/download/team-preview-43-1/LightRhythm-preview.apk",
-  "sha256": "6a6231a377c83e2985f03fa97067743af80a9b15b221293d7e704839d35e82c3",
-  "sizeBytes": 14552582,
+  "apkUrl": "https://github.com/boxintan/LightRhythm/releases/download/team-preview-44-1/LightRhythm-preview.apk",
+  "sha256": "6176f79ec37d966e722743317a8eaba463f935310bbbc2e53751fcc1b82fcbc7",
+  "sizeBytes": 14585350,
   "notes": "光律预览版，包含 team-preview 分支的待合并改动。"
 }
