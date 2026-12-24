@@ -1,6 +1,24 @@
 # LightRhythm
 Android-based LED flicker banding detection and photo restoration
 
+## 光律参赛版
+
+运行 `./gradlew :app:assembleContest`，安装 `app/build/outputs/apk/contest/app-contest.apk`。应用名为「光律参赛版」，包名为 `com.example.lightrhythm.contest`，可以与普通版、预览版和实验版同时安装。原有 GitHub 自动发布渠道保持不变。此构建关闭调试，沿用项目的本地调试签名。后续覆盖安装请使用相同签名。
+
+进入「实时修复」时默认选中 **B AI 辅助**。在普通取景页右上角或开发者模式的控制区点 **A 原算法**，即可用相同的相机设置对比。A 运行基础校正，B 启用常规彩带识别、配色保护，并在符合条件时检测滚动强彩带。切换只清除旧的预览校正结果和模型历史，不重新启动快门试扫。旋转屏幕保留选择，退出取景后重新进入默认选 B。
+
+开关仅作用于实时取景。相册修复、拍照后的精修和本地或云端处理方式沿用原有配置。参赛包的端侧模型无需联网；相册是否调用远程服务取决于构建时的配置。
+
+运行 `./gradlew :app:testContestUnitTest :app:lintContest` 检查参赛版。使用有后摄且已授予相机权限的安卓设备，可运行以下测试，覆盖默认模式、同图推理差异、重建恢复、开发者取景切换及渲染。
+
+```sh
+./gradlew -PtestContest=true :app:assembleContest :app:assembleContestAndroidTest
+adb install -r app/build/outputs/apk/contest/app-contest.apk
+adb install -r app/build/outputs/apk/androidTest/contest/app-contest-androidTest.apk
+adb shell pm grant com.example.lightrhythm.contest android.permission.CAMERA
+adb shell am instrument -w -e class 'com.example.lightrhythm.camera.ContestPreviewUiTest,com.example.lightrhythm.camera.CurtainCameraUiTest#bandModelComparisonFollowsRepairPreviewInLabAndContestBuilds,com.example.lightrhythm.camera.BandModelGpuTest,com.example.lightrhythm.camera.CurtainRenderingTest' com.example.lightrhythm.contest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
 ## 端侧 AI 彩带实验版
 
 本分支的彩带候选改进、137 个漏检的复现命令与剩余问题见[实时预览彩带检测交接](docs/preview-band-recall.md)。实验版 A/B 共用新选轴结果，切换时比较修复强度。

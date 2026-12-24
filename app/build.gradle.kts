@@ -17,6 +17,7 @@ android {
         applicationId = "com.example.lightrhythm"
         manifestPlaceholders["launcherLabel"] = "@string/app_name"
         buildConfigField("boolean", "BAND_MODEL_LAB", "false")
+        buildConfigField("boolean", "CONTEST_BUILD", "false")
         minSdk = 26
         targetSdk = 37
         // CI builds increase monotonically so phones can install them as updates.
@@ -56,7 +57,19 @@ android {
         }
     }
 
+    // Instrument the actual contest APK on demand. Keep the regular test target intact.
+    if (providers.gradleProperty("testContest").orNull == "true") testBuildType = "contest"
+
     buildTypes {
+        create("contest") {
+            applicationIdSuffix = ".contest"
+            versionNameSuffix = "-contest"
+            manifestPlaceholders["launcherLabel"] = "光律参赛版"
+            buildConfigField("boolean", "CONTEST_BUILD", "true")
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += "release"
+        }
         debug {
             when {
                 teamPreview -> {

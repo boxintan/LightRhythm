@@ -59,6 +59,14 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.hypot
 
+internal const val HAS_BAND_COMPARISON = BuildConfig.CONTEST_BUILD || BuildConfig.BAND_MODEL_LAB
+
+internal fun CurtainFrameRequest.estimatePreview(
+    pixels: IntArray, width: Int, height: Int, region: CurtainRegion?, allowLuma: Boolean, moireEvidence: Boolean,
+): PreviewRestoration? = PreviewRestoration.estimate(
+    pixels, width, height, region?.let { it::weight }, allowLuma, moireEvidence, useBandModel = useBandModel,
+)
+
 class CurtainCameraActivity : ComponentActivity() {
     private val captureModel: CurtainCaptureModel by viewModels()
     private var preview: CurtainPreview? = null
@@ -75,7 +83,7 @@ class CurtainCameraActivity : ComponentActivity() {
     private var automaticRegion by mutableStateOf<CurtainRegion?>(null)
     private var editingRegion by mutableStateOf(false)
     private var showCorrected by mutableStateOf(true)
-    private var bandModelSelected by mutableStateOf(BuildConfig.BAND_MODEL_LAB)
+    private var bandModelSelected by mutableStateOf(HAS_BAND_COMPARISON)
     private var detectionMessage by mutableStateOf(SEARCHING)
     private var lumaMessage by mutableStateOf<String?>(null)
     private var colorMessage by mutableStateOf<String?>(null)
@@ -83,9 +91,11 @@ class CurtainCameraActivity : ComponentActivity() {
     private var neutralSource by mutableStateOf(false)
     private var antiFlicker by mutableStateOf(AntiFlickerStatus(AntiFlickerState.UNAVAILABLE))
     private val frameSettings = AtomicReference(CurtainFrameRequest(0, null))
+    internal val currentFrameRequest: CurtainFrameRequest get() = frameSettings.get()
     private val bandHistory = BandGainHistory()
     private val vividTracker = VividBandTracker()
     private var analyzedStream = -1L // Camera worker only
+    private var analyzedPreviewRevision = -1L
     private var lastPostedStatus: String? = null
     private var lastPostedLumaStatus: String? = null
     private var lastPostedColorStatus: String? = null
@@ -113,14 +123,14 @@ class CurtainCameraActivity : ComponentActivity() {
             manualRegion = CurtainRegion(List(4) { CurtainPoint(saved[it * 2], saved[it * 2 + 1]) })
         }
         neutralSource = savedInstanceState?.getBoolean("neutralSource") == true
-        if (BuildConfig.BAND_MODEL_LAB) {
+        if (HAS_BAND_COMPARISON) {
             bandModelSelected = savedInstanceState?.getBoolean("bandModelSelected", true) ?: true
-            preview?.showBandModel(bandModelSelected)
+            if (BuildConfig.BAND_MODEL_LAB) preview?.showBandModel(bandModelSelected)
         }
         preferredZoom = savedInstanceState?.getFloat("zoomRatio", 1f) ?: 1f
         refreshFrameRegion()
         session = CurtainCameraSession(
-            this, this, frameSettings::get, ::onFrame, { ready = it }, { error = it }, { antiFlicker = it },
+            this, this, ::currentFrameRequest, ::onFrame, { ready = it }, { error = it }, { antiFlicker = it },
             ::updateZoom,
         )
         setContent {
@@ -169,7 +179,7 @@ class CurtainCameraActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("neutralSource", neutralSource)
-        if (BuildConfig.BAND_MODEL_LAB) outState.putBoolean("bandModelSelected", bandModelSelected)
+        if (HAS_BAND_COMPARISON) outState.putBoolean("bandModelSelected", bandModelSelected)
         outState.putFloat("zoomRatio", preferredZoom)
         manualRegion?.let { region ->
             outState.putFloatArray("curtain", region.corners.flatMap { listOf(it.x, it.y) }.toFloatArray())
@@ -224,11 +234,12 @@ class CurtainCameraActivity : ComponentActivity() {
 
     private fun onFrame(frame: CameraFrame, pixels: IntArray?) {
         if (!cameraActive || !session.isCurrent(frame)) return
-        val settings = frameSettings.get()
+        val settings = currentFrameRequest
         val selection = frame.selection ?: return
         if (selection.revision != settings.revision) return
-        if (selection.streamId != analyzedStream) {
+        if (selection.streamId != analyzedStream || settings.previewRevision != analyzedPreviewRevision) {
             analyzedStream = selection.streamId
+            analyzedPreviewRevision = settings.previewRevision
             lastPostedStatus = null
         }
         val sensorRegion = selection.sensorRegion
@@ -248,18 +259,17 @@ class CurtainCameraActivity : ComponentActivity() {
         val available = !settings.editing && preview?.showsCorrection == true &&
             SystemClock.elapsedRealtimeNanos() - frame.receivedNanos <= PREVIEW_BUDGET_NANOS
         val primary = if (!available || pixels == null) null else try {
-            PreviewRestoration.estimate(pixels, frame.geometry.width, frame.geometry.height,
-                sensorRegion?.let { it::weight }, hasLumaEvidence, moireEvidence?.isSuspected == true,
-                useBandModel = BuildConfig.BAND_MODEL_LAB)
+            settings.estimatePreview(pixels, frame.geometry.width, frame.geometry.height,
+                sensorRegion, hasLumaEvidence, moireEvidence?.isSuspected == true)
         } catch (_: Exception) { null }
         // Only augment an empty automatic preview. Never replace the manual selection,
         // influence the exposure search or compete with a moire/luma map.
-        val vivid = if (BuildConfig.BAND_MODEL_LAB && primary == null && available && pixels != null &&
+        val vivid = if (settings.useBandModel && primary == null && available && pixels != null &&
             settings.manualRegion == null && !hasLumaEvidence && moireEvidence?.isSuspected != true &&
             SystemClock.elapsedRealtimeNanos() - frame.receivedNanos < PREVIEW_BUDGET_NANOS) {
             try {
                 vividTracker.update(pixels, frame.geometry.width, frame.geometry.height,
-                    frame.timestampNanos, settings.revision, frame.exposureRevision)
+                    frame.timestampNanos, settings.previewRevision, frame.exposureRevision)
             } catch (_: Exception) {
                 vividTracker.reset()
                 null
@@ -269,17 +279,17 @@ class CurtainCameraActivity : ComponentActivity() {
             null
         }
         val restored = primary ?: vivid?.maps
-        if (!cameraActive || !session.isCurrent(frame) || settings != frameSettings.get()) {
+        if (!cameraActive || !session.isCurrent(frame) || settings != currentFrameRequest) {
             return
         }
         val overdue = SystemClock.elapsedRealtimeNanos() - frame.receivedNanos > PREVIEW_BUDGET_NANOS
         val fixed = restored.takeUnless { overdue }
-        val modelGain = if (BuildConfig.BAND_MODEL_LAB) bandHistory.update(
-            fixed?.bandDecision, frame.timestampNanos, selection.streamId, settings.revision, frame.exposureRevision,
+        val modelGain = if (settings.useBandModel) bandHistory.update(
+            fixed?.bandDecision, frame.timestampNanos, selection.streamId, settings.previewRevision, frame.exposureRevision,
         ) else 1f
         val displayRegion = vivid?.region?.takeIf { fixed != null } ?: sensorRegion
         val uprightRegion = displayRegion?.inSensorCoordinates((360 - frame.geometry.rotation) % 360)
-        preview?.show(CurtainDisplayFrame(frame, settings.revision, displayRegion ?: CurtainRegion.Default,
+        preview?.show(CurtainDisplayFrame(frame, settings.previewRevision, displayRegion ?: CurtainRegion.Default,
             correction = null, restored = fixed?.let { RestoredPreview(frame.id, it, modelGain) }))
         val message = when {
             frame.adjustingZoom -> "变焦后正在重新检测"
@@ -302,7 +312,7 @@ class CurtainCameraActivity : ComponentActivity() {
             lastPostedColorStatus = color
             lastPostedMoireStatus = moire
             runOnUiThread {
-                if (cameraActive && session.isCurrent(frame) && settings == frameSettings.get()) {
+                if (cameraActive && session.isCurrent(frame) && settings == currentFrameRequest) {
                     geometry = frame.geometry
                     zoomStable = !frame.adjustingZoom
                     detectionMessage = message
@@ -323,15 +333,33 @@ class CurtainCameraActivity : ComponentActivity() {
             else -> SEARCHING
         }
         automaticRegion = null
+        val previous = currentFrameRequest
         val settings = CurtainFrameRequest(
-            frameSettings.get().revision + 1, manualRegion, editing, neutralSource,
+            previous.revision + 1, manualRegion, editing, neutralSource,
             zoomRevision = zoomRevision, zoomPending = zoom?.pending == true,
+            previewRevision = previous.previewRevision + 1,
+            useBandModel = BuildConfig.BAND_MODEL_LAB || (BuildConfig.CONTEST_BUILD && bandModelSelected),
         )
+        preview?.setCorrectionRevision(settings.previewRevision)
         frameSettings.set(settings)
         lumaMessage = null
         colorMessage = null
         moireMessage = null
-        preview?.setCorrectionRevision(settings.revision)
+    }
+
+    private fun selectBandModel(assisted: Boolean) {
+        if (!HAS_BAND_COMPARISON || assisted == bandModelSelected) return
+        bandModelSelected = assisted
+        if (BuildConfig.CONTEST_BUILD) {
+            // Reject work in flight before publishing the next mode to the camera worker.
+            val next = currentFrameRequest.selectPreviewModel(assisted)
+            preview?.setCorrectionRevision(next.previewRevision)
+            frameSettings.set(next)
+            detectionMessage = SEARCHING
+        } else {
+            // The lab compares gain only on a shared map, including same-frame redraws.
+            preview?.showBandModel(assisted)
+        }
     }
 
     private fun takePhoto() {
@@ -405,7 +433,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 ),
                 colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
             ) { Text("返回") }
-            if (BuildConfig.BAND_MODEL_LAB) {
+            if (HAS_BAND_COMPARISON) {
                 BandModelSelector(Modifier.align(Alignment.TopEnd).padding(start = 84.dp, end = 8.dp, top = 8.dp))
             }
             val failure = error ?: captureModel.message
@@ -436,10 +464,7 @@ class CurtainCameraActivity : ComponentActivity() {
                 for (assisted in listOf(false, true)) {
                     val active = assisted == bandModelSelected
                     TextButton(
-                        onClick = {
-                            bandModelSelected = assisted
-                            preview?.showBandModel(assisted)
-                        },
+                        onClick = { selectBandModel(assisted) },
                         enabled = ready && showCorrected && !editingRegion && !captureModel.takingPhoto,
                         modifier = Modifier.weight(1f).semantics { selected = active },
                         contentPadding = PaddingValues(horizontal = 4.dp),
@@ -557,7 +582,7 @@ class CurtainCameraActivity : ComponentActivity() {
             }
             if (geometry != null) {
                 val scanning = antiFlicker.state == AntiFlickerState.SCANNING
-                if (BuildConfig.BAND_MODEL_LAB) BandModelSelector()
+                if (HAS_BAND_COMPARISON) BandModelSelector()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = ::takePhoto,
                         enabled = canTakePhoto()) {

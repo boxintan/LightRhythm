@@ -53,7 +53,14 @@ internal data class CurtainFrameRequest(
     val neutralSource: Boolean = false,
     val zoomRevision: Long = 0,
     val zoomPending: Boolean = false,
-)
+    // A/B changes invalidate correction maps, but must not restart the locator or exposure scan.
+    val previewRevision: Long = revision,
+    val useBandModel: Boolean = false,
+) {
+    fun selectPreviewModel(enabled: Boolean): CurtainFrameRequest =
+        if (enabled == useBandModel) this
+        else copy(previewRevision = previewRevision + 1, useBandModel = enabled)
+}
 internal data class CurtainFrameSelection(val revision: Long, val streamId: Long, val sensorRegion: CurtainRegion?)
 
 internal class CurtainCameraSession(

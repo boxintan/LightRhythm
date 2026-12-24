@@ -49,11 +49,11 @@ class CurtainCameraUiTest {
     private fun hasText(text: String): Boolean =
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 
-    @Test fun bandModelComparisonFollowsRepairPreviewOnlyInLabBuild() {
+    @Test fun bandModelComparisonFollowsRepairPreviewInLabAndContestBuilds() {
         compose.waitUntil(30_000) { hasText("手动调框") }
         val baseline = compose.onNodeWithText("A 原算法")
         val assisted = compose.onNodeWithText("B AI 辅助")
-        if (!compose.activity.packageName.endsWith(".bandlab")) {
+        if (!HAS_BAND_COMPARISON) {
             baseline.assertDoesNotExist()
             assisted.assertDoesNotExist()
             return

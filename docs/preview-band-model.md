@@ -104,7 +104,7 @@ python3 tools/preview-band/run.py vivid /path/to/clip/frame-*.jpg
 ```sh
 adb -s SERIAL install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s SERIAL shell pm grant com.example.lightrhythm.bandlab android.permission.CAMERA
-adb -s SERIAL shell am instrument -w -e class 'com.example.lightrhythm.camera.BandModelGpuTest,com.example.lightrhythm.camera.CurtainCameraUiTest#bandModelComparisonFollowsRepairPreviewOnlyInLabBuild,com.example.lightrhythm.camera.CurtainRenderingTest' com.example.lightrhythm.bandlab.test/androidx.test.runner.AndroidJUnitRunner
+adb -s SERIAL shell am instrument -w -e class 'com.example.lightrhythm.camera.BandModelGpuTest,com.example.lightrhythm.camera.CurtainCameraUiTest#bandModelComparisonFollowsRepairPreviewInLabAndContestBuilds,com.example.lightrhythm.camera.CurtainRenderingTest' com.example.lightrhythm.bandlab.test/androidx.test.runner.AndroidJUnitRunner
 adb -s SERIAL logcat -s CurtainPreview
 ```
 

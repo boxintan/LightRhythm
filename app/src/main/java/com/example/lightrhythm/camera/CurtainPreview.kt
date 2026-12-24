@@ -21,7 +21,8 @@ internal class CurtainPreview(context: Context, onError: () -> Unit) : GLSurface
     private val revision = AtomicLong()
     @Volatile var showsCorrection = true
         private set
-    @Volatile private var bandModelSelected = BuildConfig.BAND_MODEL_LAB
+    // Contest frames already carry the selected algorithm. Only the lab overrides gain on redraw.
+    @Volatile private var bandModelSelected = HAS_BAND_COMPARISON
 
     init {
         setEGLContextClientVersion(3)
